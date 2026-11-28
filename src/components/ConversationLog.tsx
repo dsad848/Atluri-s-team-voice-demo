@@ -56,7 +56,7 @@ export function ConversationLog({ turns, onReplayText }: ConversationLogProps) {
                     {turn.aiSource && (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span>{turn.aiSource === 'gemini' ? 'Gemini NLU' : 'Demo Mode'}</span>
+                        <span>Built-in NLU</span>
                       </>
                     )}
                   </div>

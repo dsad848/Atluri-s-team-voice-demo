@@ -12,7 +12,7 @@ import type {
   SearchResultItem,
 } from '../types/assistant';
 
-async function fetchWithTimeout<T>(url: string, options: RequestInit = {}, timeoutMs = 12000): Promise<T> {
+async function fetchWithTimeout<T>(url: string, options: RequestInit = {}, timeoutMs = 24000): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -42,7 +42,9 @@ async function fetchWithTimeout<T>(url: string, options: RequestInit = {}, timeo
 
 export const apiClient = {
   getHealth: () =>
-    fetchWithTimeout<{ ok: boolean; aiConfigured: boolean; mode: string; notice?: string }>('/api/health'),
+    fetchWithTimeout<{ ok: boolean; aiConfigured: boolean; mode: 'built_in_nlu'; notice?: string }>(
+      '/api/health'
+    ),
 
   understandCommand: (payload: NluRequest) =>
     fetchWithTimeout<NluResponse>('/api/assistant/understand', {

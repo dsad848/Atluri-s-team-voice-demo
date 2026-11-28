@@ -13,14 +13,14 @@
 
 ### 0:25 – 0:55 | Voice-First Interface & Accessibility Controls
 - **Visual:** Desktop & mobile responsive view of `Voice Access`. Toggle High-Contrast Dark Mode, Large Text, and demonstrate pressing `Space` to start listening and `Escape` to interrupt speech. Show the audio earcons and Speech Speed slider.
-- **Narration:** "Voice Access is built screen-reader-first: keyboard shortcuts, audio earcons, adjustable speech rate, and zero visual clutter. Notice the banner clearly states when no API key is configured—the entire app runs reliably in Demonstration Mode as well as with live Gemini NLU."
+- **Narration:** "Voice Access is built screen-reader-first: hands-free `"Sardhan"` wake word, keyboard shortcuts, audio earcons, adjustable speech rate, and zero visual clutter. Everything runs reliably out of the box using our built-in bilingual NLU engine with zero external API key dependencies."
 
 ### 0:55 – 1:45 | End-to-End Cab Booking in Telugu & English
-- **Visual:** Tap the large Microphone button. Speak (or trigger): *"Book a cab to Vijayawada railway station"* (and show the Telugu equivalent *"విజయవాడ రైల్వే స్టేషన్‌కు క్యాబ్ బుక్ చేయి"*).
+- **Visual:** Say `"Sardhan, book a cab to Vijayawada railway station"` (or tap the large Microphone button, or speak Telugu `"సర్ధన్, విజయవాడ రైల్వే స్టేషన్‌కు క్యాబ్ బుక్ చేయి"`).
 - **Flow shown on screen & heard aloud:**
-  1. Assistant asks for **Location Permission** first.
+  1. Assistant asks for **Location Permission** first, and the user confirms by voice (`"Yes"`).
   2. Sample pickup (`MG Road, Vijayawada`) and destination (`Vijayawada Railway Station`) load with Auto, Comfort Mini, and Prime Sedan **sample fares read aloud**.
-  3. User confirms -> **Security PIN modal** pops up (`1234` demo PIN), blocking unauthorized voice spoofing.
+  3. User confirms by voice (`"Confirm Mini"`) -> **Security PIN modal** opens and listens immediately so the user can speak their 4-digit PIN (`"one two three four"`) hands-free, blocking unauthorized voice spoofing.
   4. Booking confirms with clearly labeled simulated driver/vehicle details.
   5. **Test OTP remains hidden** until user explicitly taps/asks *"Read my cab OTP aloud"*, then speaks the 4-digit test OTP aloud.
 
@@ -31,7 +31,7 @@
   3. Run *"నోటిఫికేషన్లు చదువు"* (Read notifications in Telugu) -> Reads urgent alerts aloud.
 
 ### 2:25 – 3:00 | Modular Architecture & Closing Vision
-- **Visual:** Switch briefly to the **Architecture** tab showing `server/nluFallback.ts`, `server/simulatedServices.ts`, `src/services/speechService.ts`, and `docker-compose.yml`.
+- **Visual:** Switch briefly to the **Architecture** tab showing `server.ts`, `server/nluEngine.ts`, `server/simulatedServices.ts`, `src/services/speechService.ts`, `src/services/spokenPinParser.ts`, and `docker-compose.yml`.
 - **Narration:** "Every service adapter and language module is cleanly separated so ONDC mobility, BBPS utility payments, and an Android Accessibility companion service can plug straight into this exact voice-and-security pipeline. Thank you."
 
 ---
@@ -63,9 +63,9 @@
 ### Slide 4: Technology Dependencies & Cost Risks
 - **Current Prototype Stack:**
   - Frontend: React 19, TypeScript, Tailwind CSS, Web Speech API (browser-native STT/TTS at ₹0 API cost).
-  - Backend: Node.js + Express, `@google/genai` (`gemini-4-hydrogen` with low-latency thinking), plus local offline fallback NLU (`server/nluFallback.ts`).
+  - Backend: Node.js + Express, built-in multilingual NLU (`server/nluEngine.ts`), ephemeral PIN token auth, and simulated service adapters.
 - **Key Cost & Technical Risks + Mitigations:**
-  1. *LLM API Cost at Scale:* Mitigated by routing high-frequency simple intents (repeat, cancel, OTP read, bill check) through local deterministic NLU first, reserving Gemini for ambiguous or multi-turn mixed-language utterances.
+  1. *Runtime Latency & Cost at Scale:* Built-in NLU handles core intents locally at zero per-request LLM API cost and sub-5ms latency.
   2. *Browser STT Variance:* Browser Web Speech API varies across mobile browsers; production Android companion will pair on-device Android SpeechRecognizer / Whisper or Indic ASR models with server fallback.
   3. *Partner API Fragmentation:* Mitigated by modular service adapters aligned with open Indian Digital Public Infrastructure (ONDC for mobility/pharmacy, BBPS for utility bills, ABDM/eSanjeevani for health).
 

@@ -1,14 +1,19 @@
 import { useState } from 'react';
-import { AlertCircle, Mic, MicOff, RotateCcw, Send, Square, Volume2, XCircle } from 'lucide-react';
+import { AlertCircle, Ear, Mic, MicOff, Radio, RotateCcw, Send, Square, Volume2, XCircle } from 'lucide-react';
 import { BRAND_CONFIG } from '../config/branding';
 import type { SpeechSupportInfo } from '../services/speechService';
 import type { LanguageCode } from '../types/assistant';
 
-export type AssistantPhase = 'idle' | 'listening' | 'processing' | 'speaking';
+export type AssistantPhase = 'idle' | 'standby_wake' | 'listening' | 'processing' | 'speaking';
 
 interface VoiceConsoleProps {
   phase: AssistantPhase;
   interimTranscript: string;
+  wakeWordEnabled: boolean;
+  wakeWordPhrase: string;
+  wakeNeedsGesture: boolean;
+  farFieldMicBoost: boolean;
+  onToggleWakeWord: () => void;
   selectedLanguage: LanguageCode;
   onSelectLanguage: (lang: LanguageCode) => void;
   onToggleListening: () => void;
@@ -34,13 +39,13 @@ const SAMPLE_PROMPTS: Array<{ label: string; command: string; langTag: string }>
     langTag: 'తెలుగు',
   },
   {
-    label: 'Read Ride Test OTP',
-    command: 'Read my cab OTP aloud',
+    label: 'Pay Electricity Bill',
+    command: 'Pay my electricity bill',
     langTag: 'English',
   },
   {
-    label: 'Check Electricity Bill',
-    command: 'Check my electricity bill',
+    label: 'Read Ride Test OTP',
+    command: 'Read my cab OTP aloud',
     langTag: 'English',
   },
   {
@@ -58,6 +63,11 @@ const SAMPLE_PROMPTS: Array<{ label: string; command: string; langTag: string }>
 export function VoiceConsole({
   phase,
   interimTranscript,
+  wakeWordEnabled,
+  wakeWordPhrase,
+  wakeNeedsGesture,
+  farFieldMicBoost,
+  onToggleWakeWord,
   selectedLanguage,
   onSelectLanguage,
   onToggleListening,
@@ -82,26 +92,30 @@ export function VoiceConsole({
 
   const phaseLabel =
     phase === 'listening'
-      ? 'Listening — speak your command clearly'
-      : phase === 'processing'
-        ? 'Processing your request'
-        : phase === 'speaking'
-          ? 'Speaking response aloud'
-          : 'Ready — tap the microphone or press Space to speak';
+      ? 'Listening — speak commands, confirmations ("Yes"), or your 4-digit PIN aloud'
+      : phase === 'standby_wake'
+        ? `Wake Word Active — Say "${wakeWordPhrase}" anytime`
+        : wakeWordEnabled && wakeNeedsGesture
+          ? `Tap the microphone or Wake Word button once to activate "${wakeWordPhrase}"`
+          : phase === 'processing'
+            ? 'Understanding your voice command'
+            : phase === 'speaking'
+              ? 'Speaking aloud — will listen automatically when finished'
+              : 'Ready — tap the microphone, enable Wake Word, or press Space';
 
   return (
     <section
       aria-label="Voice assistant primary control"
       className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-8 dark:border-slate-800 dark:bg-slate-900"
     >
-      {/* Top Language Selector & Explicit AI Mode Notice */}
+      {/* Top Language Selector */}
       <div className="flex flex-col gap-4 border-b border-slate-200 pb-5 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-slate-950 sm:text-3xl dark:text-white">
             Speak in English or Telugu
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-            Hands-free voice control for cabs, medicines, appointments, utility bills, and alerts.
+            100% voice-controlled: wake word, confirmations, selections, payments, settings, and spoken PIN — no screen required.
           </p>
         </div>
 
@@ -131,12 +145,46 @@ export function VoiceConsole({
         </div>
       </div>
 
-      {/* Explicit AI Key / Browser Speech Limitation Notices */}
+      {/* Wake Word & Far-Field Status Bar */}
+      <div className="mt-4 flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800 dark:bg-slate-950">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-yellow-300">
+            <Ear className="h-5 w-5" aria-hidden="true" />
+          </div>
+          <div>
+            <div className="text-sm font-bold text-slate-950 dark:text-white">
+              Wake Word: &ldquo;{wakeWordPhrase}&rdquo;
+              {phase === 'standby_wake' ? ' · Listening' : wakeNeedsGesture && wakeWordEnabled ? ' · Tap to unlock mic' : ''}
+            </div>
+            <div className="text-xs text-slate-600 dark:text-slate-400">
+              {farFieldMicBoost
+                ? 'Far-Field AGC & Noise Suppression active · Say wake word alone or with a command'
+                : 'Standard microphone sensitivity'}
+            </div>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={wakeWordEnabled}
+          onClick={onToggleWakeWord}
+          className={`min-h-[44px] rounded-xl px-4 py-2 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
+            wakeWordEnabled
+              ? 'bg-blue-700 text-white hover:bg-blue-800 dark:bg-blue-600'
+              : 'border border-slate-300 bg-white text-slate-900 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white'
+          }`}
+        >
+          {wakeWordEnabled ? 'Wake Word: ON' : 'Wake Word: OFF'}
+        </button>
+      </div>
+
+      {/* Server Connectivity / Browser Speech Limitation Notices */}
       {(aiNotice || speechSupport.limitationMessage) && (
         <div className="mt-4 space-y-2.5" role="status" aria-live="polite">
           {aiNotice && (
-            <div className="flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-100">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-300" aria-hidden="true" />
+            <div className="flex items-start gap-3 rounded-xl border border-red-300 bg-red-50 p-3.5 text-sm text-red-950 dark:border-red-800 dark:bg-red-950/50 dark:text-red-100">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-700 dark:text-red-300" aria-hidden="true" />
               <span>{aiNotice}</span>
             </div>
           )}
@@ -158,21 +206,25 @@ export function VoiceConsole({
             aria-pressed={phase === 'listening'}
             aria-label={
               phase === 'listening'
-                ? 'Stop listening'
-                : 'Start voice command microphone'
+                ? 'Stop active listening'
+                : 'Start listening for voice command'
             }
             className={`relative flex h-32 w-32 sm:h-36 sm:w-36 flex-col items-center justify-center gap-2 rounded-full border-4 font-display text-sm font-bold transition-transform active:scale-95 ${
               phase === 'listening'
                 ? 'border-red-300 bg-red-700 text-white shadow-xl shadow-red-700/25 dark:border-red-400'
-                : phase === 'processing'
-                  ? 'border-amber-300 bg-amber-600 text-white shadow-lg'
-                  : phase === 'speaking'
-                    ? 'border-emerald-300 bg-emerald-700 text-white shadow-lg'
-                    : 'border-blue-200 bg-blue-700 text-white shadow-xl shadow-blue-700/20 hover:bg-blue-800 dark:border-yellow-400 dark:bg-blue-600 dark:hover:bg-blue-500'
+                : phase === 'standby_wake'
+                  ? 'border-indigo-300 bg-indigo-800 text-white shadow-lg shadow-indigo-800/20 hover:bg-indigo-900 dark:border-yellow-400'
+                  : phase === 'processing'
+                    ? 'border-amber-300 bg-amber-600 text-white shadow-lg'
+                    : phase === 'speaking'
+                      ? 'border-emerald-300 bg-emerald-700 text-white shadow-lg'
+                      : 'border-blue-200 bg-blue-700 text-white shadow-xl shadow-blue-700/20 hover:bg-blue-800 dark:border-yellow-400 dark:bg-blue-600 dark:hover:bg-blue-500'
             }`}
           >
             {phase === 'listening' ? (
               <MicOff className="h-11 w-11 shrink-0" aria-hidden="true" />
+            ) : phase === 'standby_wake' ? (
+              <Radio className="h-11 w-11 shrink-0" aria-hidden="true" />
             ) : phase === 'speaking' ? (
               <Volume2 className="h-11 w-11 shrink-0" aria-hidden="true" />
             ) : (
@@ -181,26 +233,31 @@ export function VoiceConsole({
             <span>
               {phase === 'listening'
                 ? 'Listening'
-                : phase === 'processing'
-                  ? 'Thinking'
-                  : phase === 'speaking'
-                    ? 'Speaking'
-                    : 'Tap to Speak'}
+                : phase === 'standby_wake'
+                  ? 'Say Wake Word'
+                  : phase === 'processing'
+                    ? 'Thinking'
+                    : phase === 'speaking'
+                      ? 'Speaking'
+                      : 'Tap to Speak'}
             </span>
           </button>
         </div>
 
-        {/* Live Audio Waveform Indicator (only shown during active listening/speaking) */}
-        {(phase === 'listening' || phase === 'speaking') && (
+        {(phase === 'listening' || phase === 'speaking' || phase === 'standby_wake') && (
           <div className="mt-4 flex h-7 items-end gap-1.5" aria-hidden="true">
             {[0, 1, 2, 3, 4, 5, 6].map((bar) => (
               <span
                 key={bar}
                 className={`w-1.5 rounded-full transition-all duration-150 ${
-                  phase === 'listening' ? 'bg-red-600 dark:bg-red-400' : 'bg-emerald-600 dark:bg-emerald-400'
+                  phase === 'listening'
+                    ? 'bg-red-600 dark:bg-red-400'
+                    : phase === 'standby_wake'
+                      ? 'bg-indigo-600 dark:bg-yellow-400'
+                      : 'bg-emerald-600 dark:bg-emerald-400'
                 }`}
                 style={{
-                  height: `${12 + ((bar * 7) % 18)}px`,
+                  height: `${10 + ((bar * 7) % 16)}px`,
                 }}
               />
             ))}
@@ -226,7 +283,7 @@ export function VoiceConsole({
           <button
             type="button"
             onClick={onStopSpeaking}
-            disabled={phase !== 'speaking' && phase !== 'listening'}
+            disabled={phase !== 'speaking' && phase !== 'listening' && phase !== 'standby_wake'}
             className="inline-flex min-h-[48px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-900 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:hover:bg-slate-700"
           >
             <Square className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -240,7 +297,7 @@ export function VoiceConsole({
             className="inline-flex min-h-[48px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-900 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:hover:bg-slate-700"
           >
             <RotateCcw className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Repeat Response</span>
+            <span>Repeat &amp; Listen</span>
           </button>
 
           <button
@@ -258,7 +315,7 @@ export function VoiceConsole({
       {/* Fallback Accessible Text Command Input */}
       <form onSubmit={handleFormSubmit} className="mt-8 border-t border-slate-200 pt-6 dark:border-slate-800">
         <label htmlFor="voice-text-fallback" className="block text-sm font-bold text-slate-900 dark:text-slate-100">
-          Type or test a voice command (English, Telugu, or Tenglish)
+          Type or test a command (English, Telugu, or Tenglish)
         </label>
         <div className="mt-2 flex flex-col gap-2.5 sm:flex-row">
           <input
@@ -266,7 +323,7 @@ export function VoiceConsole({
             type="text"
             value={textInput}
             onChange={(e) => setTextInput(e.target.value)}
-            placeholder="e.g. Book a cab to Vijayawada railway station or నా కరెంట్ బిల్లు ఎంత"
+            placeholder="e.g. Book a cab to Vijayawada railway station or Pay my electricity bill"
             className="min-h-[48px] flex-1 rounded-xl border border-slate-300 bg-slate-50 px-4 text-base text-slate-950 placeholder:text-slate-500 focus:bg-white dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:placeholder:text-slate-400"
           />
           <button

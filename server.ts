@@ -4,8 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response } from 'express';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import { runFallbackNlu } from './server/nluFallback.js';
+import { understandLocally } from './server/nluEngine.js';
 import {
   cancelSimulatedCabBooking,
   createSimulatedAppointment,
@@ -20,7 +19,7 @@ import {
   revealSimulatedCabOtp,
   runSimulatedSearch,
 } from './server/simulatedServices.js';
-import type { NluRequest, NluResponse } from './src/types/assistant.js';
+import type { NluRequest } from './src/types/assistant.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -63,134 +62,16 @@ function verifyPinConstantTime(candidatePin: string): boolean {
   return crypto.timingSafeEqual(candidateHash, expectedHash);
 }
 
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    return null;
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
-
-async function understandWithGemini(ai: GoogleGenAI, payload: NluRequest): Promise<NluResponse> {
-  const systemInstruction = `You are "Voice Access", an accessible, voice-first AI assistant for blind, visually impaired, and non-English-comfortable users in India.
-Prioritize English (en-IN), Telugu (te-IN), and mixed Telugu-English (mixed) conversations.
-Never fabricate real bookings, payments, or external actions. All service integrations in this prototype are simulated.
-If the user's request is ambiguous or missing critical details (like destination for a cab or which medicine), set needsClarification=true and ask one short, polite clarifying question instead of guessing.
-If the user asks for an OTP, set intent="read_otp" and requiresSecurityPin=true. Never invent an OTP value.
-Keep spokenResponse concise, clear, screen-reader-friendly, and free of markdown or bullet symbols.`;
-
-  const prompt = JSON.stringify({
-    utterance: payload.utterance,
-    selectedLanguage: payload.language,
-    locationGranted: payload.locationGranted,
-    hasActiveCabBooking: payload.hasActiveCabBooking,
-    pendingWorkflow: payload.pendingWorkflow ?? null,
-    recentTurns: (payload.recentTurns ?? []).slice(-4),
-  });
-
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    setTimeout(() => reject(new Error('Gemini API request timed out')), 10000);
-  });
-
-  const apiPromise = ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: `Analyze this voice command context and return structured NLU JSON:\n${prompt}`,
-    config: {
-      systemInstruction,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          intent: {
-            type: Type.STRING,
-            description:
-              'One of: cab_booking, read_otp, medicine_order, doctor_appointment, electricity_bill, read_notifications, web_search, open_app, confirm_action, cancel_action, repeat_last, help, clarify',
-          },
-          confidence: { type: Type.NUMBER },
-          detectedLanguage: { type: Type.STRING, description: 'en-IN, te-IN, or mixed' },
-          needsClarification: { type: Type.BOOLEAN },
-          clarificationQuestion: { type: Type.STRING },
-          requiresLocationPermission: { type: Type.BOOLEAN },
-          requiresUserConfirmation: { type: Type.BOOLEAN },
-          requiresSecurityPin: { type: Type.BOOLEAN },
-          entities: {
-            type: Type.OBJECT,
-            properties: {
-              destination: { type: Type.STRING },
-              pickup: { type: Type.STRING },
-              cabCategory: { type: Type.STRING },
-              medicineName: { type: Type.STRING },
-              quantity: { type: Type.STRING },
-              specialty: { type: Type.STRING },
-              preferredTime: { type: Type.STRING },
-              consumerNumber: { type: Type.STRING },
-              searchQuery: { type: Type.STRING },
-              appName: { type: Type.STRING },
-            },
-          },
-          spokenResponse: { type: Type.STRING },
-          spokenResponseTelugu: { type: Type.STRING },
-        },
-        required: [
-          'intent',
-          'confidence',
-          'detectedLanguage',
-          'needsClarification',
-          'requiresLocationPermission',
-          'requiresUserConfirmation',
-          'requiresSecurityPin',
-          'spokenResponse',
-        ],
-      },
-    },
-  });
-
-  const response = await Promise.race([apiPromise, timeoutPromise]);
-  const rawJson = (response.text ?? '').trim();
-  if (!rawJson) {
-    throw new Error('Empty response from Gemini API');
-  }
-  const parsed = JSON.parse(rawJson) as Partial<NluResponse>;
-  const validLang =
-    parsed.detectedLanguage === 'te-IN' || parsed.detectedLanguage === 'mixed' ? parsed.detectedLanguage : 'en-IN';
-
-  return {
-    intent: (parsed.intent as NluResponse['intent']) || 'clarify',
-    confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.85,
-    detectedLanguage: validLang,
-    needsClarification: Boolean(parsed.needsClarification),
-    clarificationQuestion: parsed.clarificationQuestion,
-    requiresLocationPermission: Boolean(parsed.requiresLocationPermission),
-    requiresUserConfirmation: Boolean(parsed.requiresUserConfirmation),
-    requiresSecurityPin: Boolean(parsed.requiresSecurityPin),
-    entities: parsed.entities ?? {},
-    spokenResponse: parsed.spokenResponse || 'Ready to assist.',
-    spokenResponseTelugu: parsed.spokenResponseTelugu,
-    aiSource: 'gemini',
-    aiConfigured: true,
-  };
-}
-
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '256kb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    const aiConfigured = Boolean(getGeminiClient());
     res.json({
       ok: true,
       service: 'voice-access-api',
-      aiConfigured,
-      mode: aiConfigured ? 'gemini' : 'demo_fallback',
-      notice: aiConfigured ? undefined : 'AI API key not configured. Demonstration mode is active.',
+      aiConfigured: true,
+      mode: 'built_in_nlu',
     });
   });
 
@@ -199,7 +80,6 @@ async function startServer() {
     const method = req.body?.method === 'biometric_demo' ? 'biometric_demo' : 'pin';
 
     if (method === 'biometric_demo') {
-      // Simulated biometric confirmation requires explicit client trigger
       const { token, expiresAt } = issueAuthToken();
       res.json({
         verified: true,
@@ -229,13 +109,13 @@ async function startServer() {
 
   app.post('/api/assistant/understand', async (req: Request, res: Response) => {
     const body = req.body as Partial<NluRequest>;
-    if (!body || typeof body.utterance !== 'string') {
-      res.status(400).json({ error: 'Invalid request: utterance string is required.' });
+    if (!body || typeof body.utterance !== 'string' || !body.utterance.trim()) {
+      res.status(400).json({ error: 'Invalid request: non-empty utterance string is required.' });
       return;
     }
 
     const sanitizedRequest: NluRequest = {
-      utterance: body.utterance.slice(0, 500),
+      utterance: body.utterance.trim().slice(0, 500),
       language: body.language === 'te-IN' || body.language === 'mixed' ? body.language : 'en-IN',
       locationGranted: Boolean(body.locationGranted),
       hasActiveCabBooking: Boolean(body.hasActiveCabBooking),
@@ -243,29 +123,7 @@ async function startServer() {
       recentTurns: Array.isArray(body.recentTurns) ? body.recentTurns.slice(-6) : [],
     };
 
-    const ai = getGeminiClient();
-    if (!ai) {
-      const fallback = runFallbackNlu(
-        sanitizedRequest,
-        false,
-        'AI API key not configured. Running in offline demonstration mode.'
-      );
-      res.json(fallback);
-      return;
-    }
-
-    try {
-      const geminiResult = await understandWithGemini(ai, sanitizedRequest);
-      res.json(geminiResult);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'AI service temporarily unavailable';
-      const fallback = runFallbackNlu(
-        sanitizedRequest,
-        true,
-        `Gemini API request fell back to demonstration mode (${message}).`
-      );
-      res.json(fallback);
-    }
+    res.json(understandLocally(sanitizedRequest));
   });
 
   // Cab Booking Workflow (Simulated)
@@ -442,8 +300,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    const mode = getGeminiClient() ? 'Gemini NLU + Demo Fallback' : 'Offline Demonstration Mode (No API Key)';
-    console.log(`Voice Access server listening on http://0.0.0.0:${PORT} [${mode}]`);
+    console.log(`Voice Access server listening on http://0.0.0.0:${PORT} [Built-in NLU Active]`);
   });
 }
 

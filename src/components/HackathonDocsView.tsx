@@ -9,12 +9,12 @@ const MODULES = [
   {
     file: 'server.ts',
     purpose:
-      'Express backend serving Gemini NLU (/api/assistant/understand), PIN verification (/api/security/verify-pin), and simulated service endpoints.',
+      'Express backend serving natural-language command understanding (/api/assistant/understand), PIN verification (/api/security/verify-pin), and simulated service endpoints.',
   },
   {
-    file: 'server/nluFallback.ts',
+    file: 'server/nluEngine.ts',
     purpose:
-      'Bilingual English, Telugu, and Tenglish intent parser that powers Demonstration Mode when GEMINI_API_KEY is absent or offline.',
+      'Self-contained English, Telugu, and Tenglish command parser with far-field phonetic normalization and context-aware voice confirmations (no external AI API needed).',
   },
   {
     file: 'server/simulatedServices.ts',
@@ -24,17 +24,22 @@ const MODULES = [
   {
     file: 'src/services/speechService.ts',
     purpose:
-      'Web Speech API STT (en-IN / te-IN), SpeechSynthesis TTS with rate & repeat/interrupt controls, and Web Audio API earcon cues.',
+      'Far-field microphone permission warm-up (AGC, noise suppression), Sardhan wake-word standby detection, multi-alternative STT, and continuous TTS -> follow-up listening.',
+  },
+  {
+    file: 'src/services/spokenPinParser.ts',
+    purpose:
+      'Parses spoken 4-digit PINs in English digits, phonetic variants, and Telugu number words for hands-free authorization.',
   },
   {
     file: 'src/components/VoiceConsole.tsx',
     purpose:
-      'Accessible focal microphone button, live state feedback, language switcher, and text fallback input.',
+      'Accessible focal microphone button, Sardhan wake-word standby toggle, interrupt/repeat-and-listen controls, and text fallback.',
   },
   {
     file: 'src/components/ActiveWorkflowPanel.tsx',
     purpose:
-      'Step-by-step confirmation views for cab location permission, fare selection, PIN-gated booking, and on-demand test OTP readout.',
+      'Step-by-step voice-confirmable cards for cab location permission, fare selection, PIN-gated booking, bill payment, and on-demand test OTP readout.',
   },
 ];
 
@@ -43,11 +48,10 @@ export function HackathonDocsView({ aiConfigured, speechSupport }: HackathonDocs
     <section aria-label="Architecture and environment capabilities" className="mx-auto max-w-5xl space-y-6">
       <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-slate-900">
         <h1 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
-          Modular Architecture & Real vs. Simulated Capabilities
+          Modular Architecture &amp; Real vs. Simulated Capabilities
         </h1>
         <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-          Voice Access separates speech I/O, natural language understanding, security gating, and service adapters into
-          clean TypeScript modules so individual Indian languages or real partner APIs can be plugged in incrementally.
+          Voice Access separates far-field audio conditioning, wake-word detection, natural-language understanding, security gating, and service adapters into clean TypeScript modules.
         </p>
 
         {/* Live Environment Diagnostic Summary */}
@@ -55,7 +59,7 @@ export function HackathonDocsView({ aiConfigured, speechSupport }: HackathonDocs
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950">
             <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">NLU Engine Status</div>
             <div className="mt-1 text-base font-bold text-slate-950 dark:text-white">
-              {aiConfigured ? 'Gemini API + Demo Fallback' : 'Offline Demonstration Mode'}
+              {aiConfigured ? 'Built-in Multilingual NLU Active' : 'Server Connection Offline'}
             </div>
           </div>
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950">
@@ -65,9 +69,9 @@ export function HackathonDocsView({ aiConfigured, speechSupport }: HackathonDocs
             </div>
           </div>
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950">
-            <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">Telugu TTS Voice</div>
+            <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">Far-Field Audio DSP</div>
             <div className="mt-1 text-base font-bold text-slate-950 dark:text-white">
-              {speechSupport.teluguVoiceAvailable ? 'Native te-IN Voice Found' : 'Device Fallback Voice'}
+              {speechSupport.farFieldAudioSupported ? 'AGC & Noise Suppression Ready' : 'Not Supported'}
             </div>
           </div>
         </div>
@@ -93,14 +97,14 @@ export function HackathonDocsView({ aiConfigured, speechSupport }: HackathonDocs
         <div className="mt-8 grid gap-4 sm:grid-cols-2">
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 dark:border-slate-800 dark:bg-slate-950">
             <h2 className="font-display text-base font-bold text-slate-950 dark:text-white">
-              Implemented & Working
+              Implemented &amp; Working
             </h2>
             <ul className="mt-2.5 space-y-2 text-sm text-slate-700 dark:text-slate-300">
-              <li>Real browser Speech-to-Text & Text-to-Speech (en-IN / te-IN)</li>
-              <li>Server-side Gemini NLU with automatic offline fallback</li>
-              <li>Keyboard shortcuts, screen-reader landmarks, high contrast, earcons</li>
-              <li>Server-side PIN verification & ephemeral Bearer token gating</li>
-              <li>Interactive multi-step cab, medicine, doctor, bill & alert flows</li>
+              <li>Far-field microphone DSP (AGC, noise suppression, echo cancellation)</li>
+              <li>Wake word standby (&ldquo;Sardhan&rdquo;) &amp; continuous follow-up listening after replies/repeats</li>
+              <li>Built-in server-side NLU for English, Telugu, and Tenglish (zero external API keys or quotas)</li>
+              <li>Voice-confirmable workflows, spoken PIN entry, &amp; ephemeral Bearer token gating</li>
+              <li>Interactive multi-step cab, medicine, doctor, bill &amp; alert flows</li>
             </ul>
           </div>
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 dark:border-slate-800 dark:bg-slate-950">
@@ -110,7 +114,7 @@ export function HackathonDocsView({ aiConfigured, speechSupport }: HackathonDocs
             <ul className="mt-2.5 space-y-2 text-sm text-slate-700 dark:text-slate-300">
               <li>Cab fleet dispatch, sample fares, driver info, and test OTPs</li>
               <li>Pharmacy inventory, clinic slots, and APSPDCL bill balances</li>
-              <li>Biometric touch confirmation & Android native app-launch bridge</li>
+              <li>Biometric touch confirmation &amp; Android native app-launch bridge</li>
               <li>Future integrations: ONDC Mobility, ABDM/eSanjeevani, BBPS UPI, Android Accessibility Service</li>
             </ul>
           </div>

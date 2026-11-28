@@ -6,6 +6,7 @@ export type AssistantIntent =
   | 'medicine_order'
   | 'doctor_appointment'
   | 'electricity_bill'
+  | 'pay_bill'
   | 'read_notifications'
   | 'web_search'
   | 'open_app'
@@ -13,7 +14,10 @@ export type AssistantIntent =
   | 'cancel_action'
   | 'repeat_last'
   | 'help'
-  | 'clarify';
+  | 'clarify'
+  | 'navigate'
+  | 'change_language'
+  | 'update_setting';
 
 export interface ExtractedEntities {
   destination?: string;
@@ -26,6 +30,20 @@ export interface ExtractedEntities {
   consumerNumber?: string;
   searchQuery?: string;
   appName?: string;
+  optionIndex?: number;
+  targetSection?: 'assistant' | 'services' | 'accessibility' | 'architecture';
+  targetLanguage?: LanguageCode;
+  settingAction?:
+    | 'high_contrast_on'
+    | 'high_contrast_off'
+    | 'large_text_on'
+    | 'large_text_off'
+    | 'speech_faster'
+    | 'speech_slower'
+    | 'speech_normal'
+    | 'eyes_free_on'
+    | 'eyes_free_off'
+    | 'lock_session';
 }
 
 export interface NluRequest {
@@ -49,9 +67,8 @@ export interface NluResponse {
   entities: ExtractedEntities;
   spokenResponse: string;
   spokenResponseTelugu?: string;
-  aiSource: 'gemini' | 'demo_fallback';
+  aiSource: 'built_in_nlu';
   aiConfigured: boolean;
-  aiNotice?: string;
 }
 
 export interface CabCategoryOption {
@@ -156,13 +173,6 @@ export interface SearchResultItem {
   source: string;
 }
 
-export interface AppShortcutResult {
-  simulated: true;
-  appName: string;
-  actionDescription: string;
-  supportedActions: string[];
-}
-
 export interface ConversationTurn {
   id: string;
   role: 'user' | 'assistant' | 'system';
@@ -170,7 +180,7 @@ export interface ConversationTurn {
   teluguText?: string;
   timestamp: string;
   intent?: AssistantIntent;
-  aiSource?: 'gemini' | 'demo_fallback';
+  aiSource?: 'built_in_nlu';
 }
 
 export interface AccessibilitySettings {
@@ -180,4 +190,8 @@ export interface AccessibilitySettings {
   autoListenAfterReply: boolean;
   audioEarcons: boolean;
   securityPinRequired: boolean;
+  wakeWordEnabled: boolean;
+  wakeWordPhrase: string;
+  farFieldMicBoost: boolean;
+  screenlessMode: boolean;
 }

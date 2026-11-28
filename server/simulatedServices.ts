@@ -289,7 +289,7 @@ export function runSimulatedSearch(query: string): SearchResultItem[] {
   return [
     {
       title: `Accessible Summary: ${query}`,
-      summary: `Simulated offline search summary for "${query}". When connected to live Gemini AI, general knowledge questions are answered conversationally and read aloud.`,
+      summary: `Sample search summary for "${query}". Always verify live transit, medical, or government updates directly before acting.`,
       source: 'Voice Access Demonstration Index',
     },
   ];

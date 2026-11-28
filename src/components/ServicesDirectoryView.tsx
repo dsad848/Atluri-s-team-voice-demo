@@ -62,7 +62,7 @@ const SUPPORTED_WORKFLOWS = [
     description:
       'Summarizes local transit, weather, and general queries into concise spoken answers without cluttered web links.',
     sampleCommand: 'Search Vijayawada train accessibility',
-    status: 'Simulated / Gemini Powered',
+    status: 'Complete Simulated Workflow',
     icon: Search,
   },
   {

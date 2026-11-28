@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { Fingerprint, Lock, ShieldCheck, X } from 'lucide-react';
+import { Fingerprint, Lock, Mic, ShieldCheck, X } from 'lucide-react';
 import { BRAND_CONFIG } from '../config/branding';
 
 interface SecurityPinModalProps {
   isOpen: boolean;
   actionDescription: string;
+  isListeningForPin: boolean;
+  interimPinSpeech: string;
+  onStartVoicePinListen: () => void;
   onVerifyPin: (pin: string) => Promise<void>;
   onVerifyBiometricDemo: () => Promise<void>;
   onCancel: () => void;
@@ -15,6 +18,9 @@ interface SecurityPinModalProps {
 export function SecurityPinModal({
   isOpen,
   actionDescription,
+  isListeningForPin,
+  interimPinSpeech,
+  onStartVoicePinListen,
   onVerifyPin,
   onVerifyBiometricDemo,
   onCancel,
@@ -55,7 +61,7 @@ export function SecurityPinModal({
             </div>
             <div>
               <h2 id="security-modal-title" className="font-display text-lg font-bold text-slate-950 dark:text-white">
-                Security Authorization Required
+                Voice &amp; PIN Authorization
               </h2>
               <p className="text-xs text-slate-600 dark:text-slate-400">
                 Simulated voice-spoofing safeguard
@@ -76,13 +82,38 @@ export function SecurityPinModal({
           {actionDescription}
         </p>
 
-        <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300">
-          <strong>Protection rule:</strong> Voice commands alone cannot authorize payments, bookings, or OTP reading.
-          Enter the demo PIN (<span className="font-mono-tabular font-bold">{BRAND_CONFIG.demoSecurityPinHint}</span>) or
-          use simulated biometric verification.
+        {/* Live Voice PIN Status Banner */}
+        <div className="mt-3 rounded-xl border border-blue-200 bg-blue-50 p-3.5 text-xs text-blue-950 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-100">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-bold">
+              <Mic className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>
+                {isListeningForPin
+                  ? 'Listening for your spoken 4-digit PIN...'
+                  : 'Speak your 4-digit PIN (e.g. "one two three four") or say "Cancel"'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onStartVoicePinListen}
+              className="min-h-[34px] rounded-lg bg-blue-700 px-3 text-xs font-bold text-white hover:bg-blue-800 shrink-0"
+            >
+              {isListeningForPin ? 'Listening' : 'Speak PIN'}
+            </button>
+          </div>
+          {interimPinSpeech && (
+            <p className="mt-1.5 font-medium text-blue-900 dark:text-yellow-300">
+              Heard: &ldquo;{interimPinSpeech}&rdquo;
+            </p>
+          )}
         </div>
 
-        <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+        <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300">
+          Demo PIN: <span className="font-mono-tabular font-bold">{BRAND_CONFIG.demoSecurityPinHint}</span>. You can
+          speak the digits aloud, say &ldquo;Demo Biometric&rdquo;, or type below.
+        </div>
+
+        <form onSubmit={handleSubmit} className="mt-4 space-y-4">
           <div>
             <label htmlFor="security-pin-input" className="block text-sm font-semibold text-slate-900 dark:text-slate-100">
               4-Digit Demo Security PIN
@@ -96,7 +127,7 @@ export function SecurityPinModal({
               maxLength={6}
               value={pin}
               onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
-              placeholder="Enter 1234"
+              placeholder="Speak or type 1234"
               className="font-mono-tabular mt-1.5 min-h-[48px] w-full rounded-xl border border-slate-300 bg-white px-4 text-lg tracking-widest text-slate-950 focus:border-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
               autoComplete="off"
             />

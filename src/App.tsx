@@ -10,6 +10,7 @@ import { VoiceConsole, type AssistantPhase } from './components/VoiceConsole';
 import { BRAND_CONFIG } from './config/branding';
 import { apiClient } from './services/apiClient';
 import { speechService, type SpeechSupportInfo } from './services/speechService';
+import { parseSpokenPinCommand } from './services/spokenPinParser';
 import type {
   AccessibilitySettings,
   ConversationTurn,
@@ -27,8 +28,9 @@ export default function App() {
   const [interimTranscript, setInterimTranscript] = useState('');
   const [turns, setTurns] = useState<ConversationTurn[]>([]);
   const [workflow, setWorkflow] = useState<ActiveWorkflowState>({ type: 'none' });
+  const [wakeNeedsGesture, setWakeNeedsGesture] = useState<boolean>(false);
 
-  const [aiConfigured, setAiConfigured] = useState<boolean>(false);
+  const [aiConfigured, setAiConfigured] = useState<boolean>(true);
   const [aiNotice, setAiNotice] = useState<string | null>(null);
 
   const [locationGranted, setLocationGranted] = useState<boolean>(false);
@@ -46,31 +48,45 @@ export default function App() {
     highContrast: false,
     largeText: false,
     speechRate: 1.0,
-    autoListenAfterReply: false,
+    autoListenAfterReply: true,
     audioEarcons: true,
     securityPinRequired: true,
+    wakeWordEnabled: true,
+    wakeWordPhrase: 'Sardhan',
+    farFieldMicBoost: true,
+    screenlessMode: false,
   });
 
   const [speechSupport, setSpeechSupport] = useState<SpeechSupportInfo>(() =>
     speechService.getSupportInfo('en-IN')
   );
 
-  const toggleListeningRef = useRef<() => void>(() => {});
+  const manualStopRef = useRef<boolean>(false);
+  const pinModalOpenRef = useRef<boolean>(false);
+  const welcomedRef = useRef<boolean>(false);
+  const startActiveListeningRef = useRef<() => void>(() => {});
+  const startWakeStandbyRef = useRef<() => void>(() => {});
+  const handleCommandRef = useRef<(utterance: string) => Promise<void>>(async () => {});
+  const handleSpokenPinRef = useRef<(utterance: string) => Promise<void>>(async () => {});
+
+  useEffect(() => {
+    pinModalOpenRef.current = pinModalOpen;
+  }, [pinModalOpen]);
 
   // Sync high-contrast dark class on <html>
   useEffect(() => {
     document.documentElement.classList.toggle('dark', settings.highContrast);
   }, [settings.highContrast]);
 
-  // Check backend AI availability on mount
+  // Check backend readiness on mount
   useEffect(() => {
     let mounted = true;
     apiClient
       .getHealth()
-      .then((health) => {
+      .then(() => {
         if (!mounted) return;
-        setAiConfigured(health.aiConfigured);
-        setAiNotice(health.aiConfigured ? null : health.notice ?? 'AI API key not configured. Demonstration mode is active.');
+        setAiConfigured(true);
+        setAiNotice(null);
       })
       .catch(() => {
         if (!mounted) return;
@@ -97,53 +113,248 @@ export default function App() {
     return undefined;
   }, [selectedLanguage]);
 
-  const appendTurn = useCallback(
-    (turn: Omit<ConversationTurn, 'id' | 'timestamp'>) => {
-      setTurns((prev) => [
-        ...prev,
-        {
-          ...turn,
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          timestamp: formatTimeNow(),
-        },
-      ]);
+  const appendTurn = useCallback((turn: Omit<ConversationTurn, 'id' | 'timestamp'>) => {
+    setTurns((prev) => [
+      ...prev,
+      {
+        ...turn,
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        timestamp: formatTimeNow(),
+      },
+    ]);
+  }, []);
+
+  const resumeAfterSpeech = useCallback(
+    (shouldListenNext: boolean) => {
+      if (manualStopRef.current) {
+        setPhase('idle');
+        return;
+      }
+      if ((shouldListenNext && settings.autoListenAfterReply && speechSupport.sttSupported) || pinModalOpenRef.current) {
+        setTimeout(() => {
+          if (!manualStopRef.current) {
+            startActiveListeningRef.current();
+          }
+        }, 250);
+        return;
+      }
+      if (settings.wakeWordEnabled && speechSupport.sttSupported) {
+        setTimeout(() => {
+          if (!manualStopRef.current) {
+            startWakeStandbyRef.current();
+          }
+        }, 250);
+        return;
+      }
+      setPhase('idle');
     },
-    []
+    [settings.autoListenAfterReply, settings.wakeWordEnabled, speechSupport.sttSupported]
   );
 
   const speakResponse = useCallback(
-    (text: string, langOverride?: LanguageCode, followUpListen = false) => {
+    (text: string, langOverride?: LanguageCode, followUpListen = settings.autoListenAfterReply) => {
       const targetLang = langOverride ?? selectedLanguage;
+      manualStopRef.current = false;
       speechService.speak(text, targetLang, settings.speechRate, {
         onStart: () => setPhase('speaking'),
-        onEnd: () => {
-          setPhase('idle');
-          if (followUpListen && settings.autoListenAfterReply) {
-            setTimeout(() => toggleListeningRef.current(), 250);
-          }
-        },
+        onEnd: () => resumeAfterSpeech(followUpListen),
       });
     },
-    [selectedLanguage, settings.speechRate, settings.autoListenAfterReply]
+    [resumeAfterSpeech, selectedLanguage, settings.autoListenAfterReply, settings.speechRate]
   );
 
   const handleRepeatLast = useCallback(() => {
+    manualStopRef.current = false;
     const ok = speechService.repeatLast(settings.speechRate, {
       onStart: () => setPhase('speaking'),
-      onEnd: () => setPhase('idle'),
+      onEnd: () => resumeAfterSpeech(true),
     });
     if (!ok) {
-      speakResponse('There is no previous assistant response to repeat yet.');
+      speakResponse('There is no previous assistant response to repeat yet.', undefined, true);
     }
-  }, [settings.speechRate, speakResponse]);
+  }, [resumeAfterSpeech, settings.speechRate, speakResponse]);
 
   const handleStopSpeaking = useCallback(() => {
+    manualStopRef.current = true;
+    speechService.stopWakeWordListener();
     speechService.stopListening();
     speechService.stopSpeaking();
     speechService.playEarcon('listen_stop', settings.audioEarcons);
     setInterimTranscript('');
     setPhase('idle');
   }, [settings.audioEarcons]);
+
+  const startWakeStandby = useCallback(async () => {
+    if (!settings.wakeWordEnabled || !speechSupport.sttSupported) {
+      setPhase('idle');
+      return;
+    }
+
+    manualStopRef.current = false;
+    setInterimTranscript('');
+
+    if (settings.farFieldMicBoost) {
+      const permitted = await speechService.warmUpFarFieldMicPermission();
+      if (!permitted) {
+        setWakeNeedsGesture(true);
+        setPhase('idle');
+        return;
+      }
+    }
+
+    const started = speechService.startWakeWordListener({
+      language: selectedLanguage,
+      wakePhrase: settings.wakeWordPhrase,
+      onStarted: () => {
+        setWakeNeedsGesture(false);
+        setPhase('standby_wake');
+        const userActive =
+          typeof navigator !== 'undefined' &&
+          Boolean((navigator as { userActivation?: { hasBeenActive?: boolean } }).userActivation?.hasBeenActive);
+        if (!welcomedRef.current && userActive) {
+          welcomedRef.current = true;
+          const greeting =
+            selectedLanguage === 'te-IN'
+              ? 'వాయిస్ యాక్సెస్ సిద్ధంగా ఉంది. సర్ధన్ అని చెప్పి మీకు కావాల్సినది అడగండి.'
+              : 'Voice Access ready. Say Sardhan followed by what you need.';
+          speakResponse(greeting, selectedLanguage, false);
+        }
+      },
+      onHeardInterim: (txt) => setInterimTranscript(txt),
+      onWakeTriggered: (remainderCommand) => {
+        setInterimTranscript('');
+        speechService.playEarcon('wake', settings.audioEarcons);
+        if (remainderCommand) {
+          void handleCommandRef.current(remainderCommand);
+        } else {
+          const ack =
+            selectedLanguage === 'te-IN' ? 'చెప్పండి, వింటున్నాను.' : "Yes, I'm listening.";
+          speakResponse(ack, selectedLanguage, true);
+        }
+      },
+      onError: () => {
+        setWakeNeedsGesture(true);
+        setPhase('idle');
+      },
+    });
+
+    if (started) {
+      setPhase('standby_wake');
+    } else {
+      setPhase('idle');
+    }
+  }, [
+    selectedLanguage,
+    settings.audioEarcons,
+    settings.farFieldMicBoost,
+    settings.wakeWordEnabled,
+    settings.wakeWordPhrase,
+    speakResponse,
+    speechSupport.sttSupported,
+  ]);
+
+  const startActiveListening = useCallback(async () => {
+    manualStopRef.current = false;
+    setWakeNeedsGesture(false);
+    if (settings.farFieldMicBoost) {
+      await speechService.warmUpFarFieldMicPermission();
+    }
+    speechService.playEarcon('listen_start', settings.audioEarcons);
+    setInterimTranscript('');
+    setPhase('listening');
+
+    const started = speechService.startListening({
+      language: selectedLanguage,
+      wakePhrase: settings.wakeWordPhrase,
+      onInterim: (text) => setInterimTranscript(text),
+      onFinal: (finalText) => {
+        setInterimTranscript('');
+        if (pinModalOpenRef.current) {
+          void handleSpokenPinRef.current(finalText);
+        } else {
+          void handleCommandRef.current(finalText);
+        }
+      },
+      onError: (friendlyError) => {
+        speechService.playEarcon('error', settings.audioEarcons);
+        setInterimTranscript('');
+        if (/no speech detected/i.test(friendlyError)) {
+          if (pinModalOpenRef.current) {
+            speakResponse('I did not hear your PIN. Please say your 4-digit PIN clearly, or say cancel.', undefined, true);
+            return;
+          }
+          if (settings.wakeWordEnabled) {
+            void startWakeStandbyRef.current();
+            return;
+          }
+        }
+        setPhase('idle');
+        appendTurn({ role: 'system', text: friendlyError });
+        speakResponse(friendlyError, undefined, false);
+      },
+      onEnd: () => {
+        setPhase((prev) => {
+          if (prev !== 'listening') return prev;
+          if (!manualStopRef.current && settings.wakeWordEnabled && !pinModalOpenRef.current) {
+            setTimeout(() => void startWakeStandbyRef.current(), 250);
+            return 'standby_wake';
+          }
+          return 'idle';
+        });
+      },
+    });
+
+    if (!started) {
+      setPhase('idle');
+    }
+  }, [
+    appendTurn,
+    selectedLanguage,
+    settings.audioEarcons,
+    settings.farFieldMicBoost,
+    settings.wakeWordEnabled,
+    settings.wakeWordPhrase,
+    speakResponse,
+  ]);
+
+  useEffect(() => {
+    startActiveListeningRef.current = () => {
+      void startActiveListening();
+    };
+    startWakeStandbyRef.current = () => {
+      void startWakeStandby();
+    };
+  }, [startActiveListening, startWakeStandby]);
+
+  // Auto-start wake word standby on initial load (and retry on first user click if browser blocks autoplay mic)
+  useEffect(() => {
+    if (!settings.wakeWordEnabled || !speechSupport.sttSupported) return;
+    void startWakeStandby();
+
+    const unlockOnGesture = () => {
+      if (wakeNeedsGesture && settings.wakeWordEnabled && phase === 'idle') {
+        void startWakeStandbyRef.current();
+      }
+    };
+    window.addEventListener('pointerdown', unlockOnGesture, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockOnGesture);
+    };
+  }, [settings.wakeWordEnabled, speechSupport.sttSupported, wakeNeedsGesture, phase, startWakeStandby]);
+
+  const handleToggleWakeWord = useCallback(() => {
+    const nextEnabled = !settings.wakeWordEnabled;
+    setSettings((prev) => ({ ...prev, wakeWordEnabled: nextEnabled }));
+    if (nextEnabled) {
+      manualStopRef.current = false;
+      setWakeNeedsGesture(false);
+      setTimeout(() => void startWakeStandbyRef.current(), 50);
+    } else {
+      speechService.stopWakeWordListener();
+      setWakeNeedsGesture(false);
+      setPhase((prev) => (prev === 'standby_wake' ? 'idle' : prev));
+    }
+  }, [settings.wakeWordEnabled]);
 
   const requestSecurityAuthorization = useCallback(
     (description: string, action: (token: string | null) => Promise<void>) => {
@@ -159,7 +370,12 @@ export default function App() {
       setPinActionLabel(description);
       setPinError(null);
       setPinModalOpen(true);
-      speakResponse('Security authorization is required. Please enter your 4-digit PIN or choose Demo Biometric.');
+      // Automatically open voice listening after speaking so user enters PIN by voice!
+      speakResponse(
+        'Security authorization is required. Please say your 4-digit PIN aloud, or say cancel.',
+        undefined,
+        true
+      );
     },
     [authToken, settings.securityPinRequired, speakResponse]
   );
@@ -182,7 +398,7 @@ export default function App() {
         speechService.playEarcon('error', settings.audioEarcons);
         const msg = err instanceof Error ? err.message : 'PIN verification failed.';
         setPinError(msg);
-        speakResponse(msg);
+        speakResponse(`${msg} Please say your 4-digit PIN again, or say cancel.`, undefined, true);
       } finally {
         setPinVerifying(false);
       }
@@ -206,11 +422,41 @@ export default function App() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Biometric authorization failed.';
       setPinError(msg);
-      speakResponse(msg);
+      speakResponse(msg, undefined, true);
     } finally {
       setPinVerifying(false);
     }
   }, [settings.audioEarcons, speakResponse]);
+
+  const handleSpokenPinUtterance = useCallback(
+    async (utterance: string) => {
+      const parsed = parseSpokenPinCommand(utterance);
+      if (parsed.type === 'cancel') {
+        setPinModalOpen(false);
+        pendingSensitiveActionRef.current = null;
+        appendTurn({ role: 'user', text: 'Cancel PIN authorization' });
+        speakResponse('Authorization cancelled. Action was not executed.', undefined, true);
+        return;
+      }
+      if (parsed.type === 'biometric') {
+        appendTurn({ role: 'user', text: 'Use biometric authorization' });
+        await handleVerifyBiometricDemo();
+        return;
+      }
+      if (parsed.type === 'pin') {
+        appendTurn({ role: 'user', text: 'Entered security PIN by voice' });
+        await handleVerifyPin(parsed.pin);
+        return;
+      }
+      setPinError('Could not recognize 4 digits. Please say your 4-digit PIN clearly (e.g., one two three four).');
+      speakResponse('I did not catch four digits. Please say your 4-digit PIN clearly, or say cancel.', undefined, true);
+    },
+    [appendTurn, handleVerifyBiometricDemo, handleVerifyPin, speakResponse]
+  );
+
+  useEffect(() => {
+    handleSpokenPinRef.current = handleSpokenPinUtterance;
+  }, [handleSpokenPinUtterance]);
 
   const loadCabEstimate = useCallback(
     async (pickup: string, destination: string, preferredCat: 'auto' | 'mini' | 'sedan' = 'mini') => {
@@ -218,51 +464,56 @@ export default function App() {
       try {
         const estimate = await apiClient.estimateCab(pickup, destination);
         setWorkflow({ type: 'cab_estimate', estimate, selectedCategory: preferredCat });
-        appendTurn({ role: 'assistant', text: estimate.spokenSummary, intent: 'cab_booking' });
-        speakResponse(estimate.spokenSummary);
+        const promptMsg = `${estimate.spokenSummary} Say confirm to book, or say Auto, Mini, or Sedan.`;
+        appendTurn({ role: 'assistant', text: promptMsg, intent: 'cab_booking' });
+        speakResponse(promptMsg, undefined, true);
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Could not load sample cab estimate.';
         appendTurn({ role: 'system', text: msg });
-        speakResponse(msg);
-        setPhase('idle');
+        speakResponse(msg, undefined, true);
       }
     },
     [appendTurn, speakResponse]
   );
 
-  const handleGrantBrowserLocation = useCallback(() => {
-    if (workflow.type !== 'cab_location_prompt') return;
-    const { destination, preferredCategory } = workflow;
+  const handleGrantBrowserLocation = useCallback(
+    (overrideDestination?: string, overrideCategory?: 'auto' | 'mini' | 'sedan') => {
+      const destination =
+        overrideDestination ?? (workflow.type === 'cab_location_prompt' ? workflow.destination : 'Vijayawada Railway Station');
+      const preferredCategory =
+        overrideCategory ?? (workflow.type === 'cab_location_prompt' ? workflow.preferredCategory : 'mini');
 
-    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
-      const fallbackPickup = 'Sample Location (MG Road, Vijayawada)';
-      setLocationGranted(true);
-      setPickupLocationLabel(fallbackPickup);
-      void loadCabEstimate(fallbackPickup, destination, preferredCategory);
-      return;
-    }
-
-    setPhase('processing');
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const label = `Device GPS (${pos.coords.latitude.toFixed(3)}, ${pos.coords.longitude.toFixed(3)})`;
-        setLocationGranted(true);
-        setPickupLocationLabel(label);
-        void loadCabEstimate(label, destination, preferredCategory);
-      },
-      () => {
-        const fallbackPickup = 'Sample Pickup (MG Road, Vijayawada)';
+      if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+        const fallbackPickup = 'Sample Location (MG Road, Vijayawada)';
         setLocationGranted(true);
         setPickupLocationLabel(fallbackPickup);
-        appendTurn({
-          role: 'system',
-          text: 'Device GPS permission was unavailable or denied; using clearly labeled sample Vijayawada pickup.',
-        });
         void loadCabEstimate(fallbackPickup, destination, preferredCategory);
-      },
-      { timeout: 6000 }
-    );
-  }, [appendTurn, loadCabEstimate, workflow]);
+        return;
+      }
+
+      setPhase('processing');
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const label = `Device GPS (${pos.coords.latitude.toFixed(3)}, ${pos.coords.longitude.toFixed(3)})`;
+          setLocationGranted(true);
+          setPickupLocationLabel(label);
+          void loadCabEstimate(label, destination, preferredCategory);
+        },
+        () => {
+          const fallbackPickup = 'Sample Pickup (MG Road, Vijayawada)';
+          setLocationGranted(true);
+          setPickupLocationLabel(fallbackPickup);
+          appendTurn({
+            role: 'system',
+            text: 'Device GPS permission was unavailable or denied; using clearly labeled sample Vijayawada pickup.',
+          });
+          void loadCabEstimate(fallbackPickup, destination, preferredCategory);
+        },
+        { timeout: 6000 }
+      );
+    },
+    [appendTurn, loadCabEstimate, workflow]
+  );
 
   const handleUseSampleLocation = useCallback(() => {
     if (workflow.type !== 'cab_location_prompt') return;
@@ -276,7 +527,7 @@ export default function App() {
     setWorkflow({ type: 'none' });
     const msg = 'Location permission declined. Cab fare estimation was cancelled.';
     appendTurn({ role: 'assistant', text: msg });
-    speakResponse(msg);
+    speakResponse(msg, undefined, true);
   }, [appendTurn, speakResponse]);
 
   const executeCabBooking = useCallback(
@@ -302,29 +553,35 @@ export default function App() {
         speechService.playEarcon('success', settings.audioEarcons);
         const reply = `Simulated cab booking confirmed with ${booking.driverName}. Vehicle ${booking.vehicleNumber} is estimated in ${booking.etaMinutes} minutes for ${booking.estimatedFareInr} rupees. Ask me to read your test OTP whenever you need it.`;
         appendTurn({ role: 'assistant', text: reply, intent: 'cab_booking' });
-        speakResponse(reply);
+        speakResponse(reply, undefined, true);
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Cab booking failed.';
         if (/401|authorization|pin/i.test(msg)) {
           setAuthToken(null);
         }
         appendTurn({ role: 'system', text: msg });
-        speakResponse(msg);
-        setPhase('idle');
+        speakResponse(msg, undefined, true);
       }
     },
     [appendTurn, settings.audioEarcons, settings.securityPinRequired, speakResponse]
   );
 
-  const handleConfirmCabBooking = useCallback(() => {
-    if (workflow.type !== 'cab_estimate') return;
-    const { estimate, selectedCategory } = workflow;
-    const chosen = estimate.categories.find((c) => c.id === selectedCategory) ?? estimate.categories[1];
-    requestSecurityAuthorization(
-      `Authorize simulated cab booking (${chosen.name}, estimated ₹${chosen.estimatedFareInr}) to ${estimate.destination}.`,
-      (token) => executeCabBooking(estimate.pickup, estimate.destination, selectedCategory, token)
-    );
-  }, [executeCabBooking, requestSecurityAuthorization, workflow]);
+  const handleConfirmCabBooking = useCallback(
+    (categoryOverride?: 'auto' | 'mini' | 'sedan') => {
+      if (workflow.type !== 'cab_estimate') return;
+      const { estimate, selectedCategory } = workflow;
+      const finalCategory = categoryOverride ?? selectedCategory;
+      if (categoryOverride && categoryOverride !== selectedCategory) {
+        setWorkflow({ ...workflow, selectedCategory: categoryOverride });
+      }
+      const chosen = estimate.categories.find((c) => c.id === finalCategory) ?? estimate.categories[1];
+      requestSecurityAuthorization(
+        `Authorize simulated cab booking (${chosen.name}, estimated ₹${chosen.estimatedFareInr}) to ${estimate.destination}.`,
+        (token) => executeCabBooking(estimate.pickup, estimate.destination, finalCategory, token)
+      );
+    },
+    [executeCabBooking, requestSecurityAuthorization, workflow]
+  );
 
   const executeReadCabOtp = useCallback(
     async (bookingId: string, token: string | null) => {
@@ -337,15 +594,14 @@ export default function App() {
             : prev
         );
         appendTurn({ role: 'assistant', text: res.spokenOtpMessage, intent: 'read_otp' });
-        speakResponse(res.spokenOtpMessage);
+        speakResponse(res.spokenOtpMessage, undefined, true);
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unable to retrieve test OTP.';
         if (/authorization|pin/i.test(msg)) {
           setAuthToken(null);
         }
         appendTurn({ role: 'system', text: msg });
-        speakResponse(msg);
-        setPhase('idle');
+        speakResponse(msg, undefined, true);
       }
     },
     [appendTurn, settings.securityPinRequired, speakResponse]
@@ -369,7 +625,7 @@ export default function App() {
       );
       const msg = 'Your simulated cab booking has been cancelled.';
       appendTurn({ role: 'assistant', text: msg, intent: 'cancel_action' });
-      speakResponse(msg);
+      speakResponse(msg, undefined, true);
     },
     [appendTurn, speakResponse]
   );
@@ -377,7 +633,7 @@ export default function App() {
   const handleConfirmMedicineOrder = useCallback(
     (medicineId: string) => {
       requestSecurityAuthorization(
-        'Authorize placing your simulated pharmacy medicine order.',
+        'Authorize placing and paying for your simulated pharmacy medicine order.',
         async (token) => {
           setPhase('processing');
           try {
@@ -389,12 +645,11 @@ export default function App() {
             speechService.playEarcon('success', settings.audioEarcons);
             const msg = `Simulated order ${order.orderId} placed for ${order.item.name} at ₹${order.totalInr}. Delivery estimate is ${order.item.deliveryEta}.`;
             appendTurn({ role: 'assistant', text: msg, intent: 'medicine_order' });
-            speakResponse(msg);
+            speakResponse(msg, undefined, true);
           } catch (err) {
             const msg = err instanceof Error ? err.message : 'Medicine order failed.';
             appendTurn({ role: 'system', text: msg });
-            speakResponse(msg);
-            setPhase('idle');
+            speakResponse(msg, undefined, true);
           }
         }
       );
@@ -411,43 +666,49 @@ export default function App() {
         speechService.playEarcon('success', settings.audioEarcons);
         const msg = `Simulated appointment confirmed with ${appt.slot.doctorName} for ${appt.slot.timeLabel} at ${appt.slot.clinic}.`;
         appendTurn({ role: 'assistant', text: msg, intent: 'doctor_appointment' });
-        speakResponse(msg);
+        speakResponse(msg, undefined, true);
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Could not book sample appointment.';
         appendTurn({ role: 'system', text: msg });
-        speakResponse(msg);
-        setPhase('idle');
+        speakResponse(msg, undefined, true);
       }
     },
     [appendTurn, settings.audioEarcons, speakResponse]
   );
 
-  const handleConfirmPayBill = useCallback(() => {
-    requestSecurityAuthorization(
-      'Authorize simulated electricity bill payment of ₹1,240.',
-      async (token) => {
-        setPhase('processing');
-        try {
-          const updated = await apiClient.payElectricityBill(settings.securityPinRequired, token);
-          setWorkflow({ type: 'electricity_bill', bill: updated });
-          speechService.playEarcon('success', settings.audioEarcons);
-          const msg = `Simulated electricity bill payment succeeded. Receipt number ${updated.receiptId}.`;
-          appendTurn({ role: 'assistant', text: msg, intent: 'electricity_bill' });
-          speakResponse(msg);
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Simulated payment failed.';
-          appendTurn({ role: 'system', text: msg });
-          speakResponse(msg);
-          setPhase('idle');
+  const handleConfirmPayBill = useCallback(
+    (amountInr = 1240) => {
+      requestSecurityAuthorization(
+        `Authorize simulated electricity bill payment of ₹${amountInr}.`,
+        async (token) => {
+          setPhase('processing');
+          try {
+            const updated = await apiClient.payElectricityBill(settings.securityPinRequired, token);
+            setWorkflow({ type: 'electricity_bill', bill: updated });
+            speechService.playEarcon('success', settings.audioEarcons);
+            const msg = `Simulated electricity bill payment of ${updated.amountDueInr} rupees succeeded. Receipt number ${updated.receiptId}.`;
+            appendTurn({ role: 'assistant', text: msg, intent: 'pay_bill' });
+            speakResponse(msg, undefined, true);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Simulated payment failed.';
+            appendTurn({ role: 'system', text: msg });
+            speakResponse(msg, undefined, true);
+          }
         }
-      }
-    );
-  }, [appendTurn, requestSecurityAuthorization, settings.audioEarcons, settings.securityPinRequired, speakResponse]);
+      );
+    },
+    [appendTurn, requestSecurityAuthorization, settings.audioEarcons, settings.securityPinRequired, speakResponse]
+  );
 
   const handleCommand = useCallback(
     async (utterance: string) => {
       const clean = utterance.trim();
       if (!clean) return;
+
+      if (pinModalOpenRef.current) {
+        await handleSpokenPinUtterance(clean);
+        return;
+      }
 
       setActiveSection('assistant');
       appendTurn({ role: 'user', text: clean });
@@ -462,14 +723,12 @@ export default function App() {
           pendingWorkflow: workflow.type === 'none' ? null : workflow.type,
           recentTurns: turns
             .filter((t) => t.role === 'user' || t.role === 'assistant')
-            .slice(-4)
+            .slice(-6)
             .map((t) => ({ role: t.role === 'user' ? 'user' : 'assistant', text: t.text })),
         });
 
-        setAiConfigured(nlu.aiConfigured);
-        if (nlu.aiNotice) {
-          setAiNotice(nlu.aiNotice);
-        }
+        setAiConfigured(true);
+        setAiNotice(null);
 
         const primaryReply =
           selectedLanguage === 'te-IN' && nlu.spokenResponseTelugu
@@ -481,10 +740,80 @@ export default function App() {
           return;
         }
 
+        if (nlu.intent === 'navigate') {
+          const target = nlu.entities.targetSection || 'assistant';
+          setActiveSection(target);
+          appendTurn({
+            role: 'assistant',
+            text: primaryReply,
+            teluguText: nlu.spokenResponseTelugu,
+            intent: 'navigate',
+            aiSource: 'built_in_nlu',
+          });
+          speakResponse(primaryReply, nlu.detectedLanguage, true);
+          return;
+        }
+
+        if (nlu.intent === 'change_language') {
+          const nextLang = nlu.entities.targetLanguage || 'en-IN';
+          setSelectedLanguage(nextLang);
+          const reply =
+            nextLang === 'te-IN' && nlu.spokenResponseTelugu ? nlu.spokenResponseTelugu : nlu.spokenResponse;
+          appendTurn({
+            role: 'assistant',
+            text: reply,
+            teluguText: nlu.spokenResponseTelugu,
+            intent: 'change_language',
+            aiSource: 'built_in_nlu',
+          });
+          speakResponse(reply, nextLang, true);
+          return;
+        }
+
+        if (nlu.intent === 'update_setting') {
+          const action = nlu.entities.settingAction;
+          let confirmMsg = primaryReply;
+          let nextRate = settings.speechRate;
+          if (action === 'high_contrast_on') {
+            setSettings((prev) => ({ ...prev, highContrast: true }));
+          } else if (action === 'high_contrast_off') {
+            setSettings((prev) => ({ ...prev, highContrast: false }));
+          } else if (action === 'large_text_on') {
+            setSettings((prev) => ({ ...prev, largeText: true }));
+          } else if (action === 'large_text_off') {
+            setSettings((prev) => ({ ...prev, largeText: false }));
+          } else if (action === 'speech_faster') {
+            nextRate = Math.min(1.5, Number((settings.speechRate + 0.15).toFixed(2)));
+            setSettings((prev) => ({ ...prev, speechRate: nextRate }));
+            confirmMsg = `Speech speed set to ${nextRate}x.`;
+          } else if (action === 'speech_slower') {
+            nextRate = Math.max(0.75, Number((settings.speechRate - 0.15).toFixed(2)));
+            setSettings((prev) => ({ ...prev, speechRate: nextRate }));
+            confirmMsg = `Speech speed set to ${nextRate}x.`;
+          } else if (action === 'eyes_free_on') {
+            setSettings((prev) => ({ ...prev, screenlessMode: true }));
+          } else if (action === 'eyes_free_off') {
+            setSettings((prev) => ({ ...prev, screenlessMode: false }));
+          } else if (action === 'lock_session') {
+            setAuthToken(null);
+          }
+          appendTurn({ role: 'assistant', text: confirmMsg, intent: 'update_setting', aiSource: 'built_in_nlu' });
+          speakResponse(confirmMsg, nlu.detectedLanguage, true);
+          return;
+        }
+
         if (nlu.intent === 'cancel_action') {
+          if (workflow.type === 'cab_location_prompt') {
+            handleDeclineLocation();
+            return;
+          }
+          if (workflow.type === 'cab_booked' && workflow.booking.status !== 'cancelled') {
+            void handleCancelCabBooking(workflow.booking.bookingId);
+            return;
+          }
           setWorkflow({ type: 'none' });
-          appendTurn({ role: 'assistant', text: primaryReply, intent: 'cancel_action', aiSource: nlu.aiSource });
-          speakResponse(primaryReply, nlu.detectedLanguage);
+          appendTurn({ role: 'assistant', text: primaryReply, intent: 'cancel_action', aiSource: 'built_in_nlu' });
+          speakResponse(primaryReply, nlu.detectedLanguage, true);
           return;
         }
 
@@ -496,37 +825,84 @@ export default function App() {
             text: question,
             teluguText: nlu.spokenResponseTelugu,
             intent: 'clarify',
-            aiSource: nlu.aiSource,
+            aiSource: 'built_in_nlu',
           });
           speakResponse(question, nlu.detectedLanguage, true);
           return;
         }
 
         if (nlu.intent === 'confirm_action') {
+          if (workflow.type === 'cab_location_prompt') {
+            handleGrantBrowserLocation(workflow.destination, workflow.preferredCategory);
+            return;
+          }
           if (workflow.type === 'cab_estimate') {
-            handleConfirmCabBooking();
+            const cat =
+              nlu.entities.cabCategory === 'auto' ||
+              nlu.entities.cabCategory === 'sedan' ||
+              nlu.entities.cabCategory === 'mini'
+                ? nlu.entities.cabCategory
+                : undefined;
+            handleConfirmCabBooking(cat);
             return;
           }
           if (workflow.type === 'medicine_catalog') {
-            handleConfirmMedicineOrder(workflow.selectedId);
+            let chosenId = workflow.selectedId;
+            if (nlu.entities.optionIndex && workflow.items[nlu.entities.optionIndex - 1]) {
+              chosenId = workflow.items[nlu.entities.optionIndex - 1].id;
+            } else if (nlu.entities.medicineName) {
+              const found = workflow.items.find((m) =>
+                m.name.toLowerCase().includes(nlu.entities.medicineName!.split(' ')[0].toLowerCase())
+              );
+              if (found) chosenId = found.id;
+            }
+            handleConfirmMedicineOrder(chosenId);
             return;
           }
           if (workflow.type === 'doctor_slots') {
-            void handleConfirmAppointment(workflow.selectedSlotId);
+            let chosenSlot = workflow.selectedSlotId;
+            if (nlu.entities.optionIndex && workflow.slots[nlu.entities.optionIndex - 1]) {
+              chosenSlot = workflow.slots[nlu.entities.optionIndex - 1].id;
+            } else if (nlu.entities.specialty) {
+              const found = workflow.slots.find((s) =>
+                s.specialty.toLowerCase().includes(nlu.entities.specialty!.slice(0, 4).toLowerCase())
+              );
+              if (found) chosenSlot = found.id;
+            }
+            void handleConfirmAppointment(chosenSlot);
             return;
           }
           if (workflow.type === 'electricity_bill' && workflow.bill.status === 'unpaid') {
-            handleConfirmPayBill();
+            handleConfirmPayBill(workflow.bill.amountDueInr);
             return;
           }
+        }
+
+        if (nlu.intent === 'pay_bill') {
+          const bill = await apiClient.getElectricityBill();
+          setWorkflow({ type: 'electricity_bill', bill });
+          if (bill.status === 'paid_simulated') {
+            const alreadyMsg = `Your sample ${bill.provider} electricity bill is already marked paid with receipt ${bill.receiptId}.`;
+            appendTurn({ role: 'assistant', text: alreadyMsg, intent: 'pay_bill', aiSource: 'built_in_nlu' });
+            speakResponse(alreadyMsg, nlu.detectedLanguage, true);
+            return;
+          }
+          appendTurn({
+            role: 'assistant',
+            text: `Proceeding to pay sample ${bill.provider} bill of ${bill.amountDueInr} rupees.`,
+            intent: 'pay_bill',
+            aiSource: 'built_in_nlu',
+          });
+          handleConfirmPayBill(bill.amountDueInr);
+          return;
         }
 
         if (nlu.intent === 'read_otp') {
           if (workflow.type === 'cab_booked' && workflow.booking.status !== 'cancelled') {
             handleRequestCabOtp(workflow.booking.bookingId);
           } else {
-            appendTurn({ role: 'assistant', text: primaryReply, intent: 'read_otp', aiSource: nlu.aiSource });
-            speakResponse(primaryReply, nlu.detectedLanguage);
+            appendTurn({ role: 'assistant', text: primaryReply, intent: 'read_otp', aiSource: 'built_in_nlu' });
+            speakResponse(primaryReply, nlu.detectedLanguage, true);
           }
           return;
         }
@@ -540,14 +916,15 @@ export default function App() {
 
           if (!locationGranted) {
             setWorkflow({ type: 'cab_location_prompt', destination, preferredCategory: preferredCat });
+            const locAsk = `${primaryReply} Say yes to allow location, or say cancel.`;
             appendTurn({
               role: 'assistant',
-              text: primaryReply,
+              text: locAsk,
               teluguText: nlu.spokenResponseTelugu,
               intent: 'cab_booking',
-              aiSource: nlu.aiSource,
+              aiSource: 'built_in_nlu',
             });
-            speakResponse(primaryReply, nlu.detectedLanguage);
+            speakResponse(locAsk, nlu.detectedLanguage, true);
           } else {
             await loadCabEstimate(pickupLocationLabel, destination, preferredCat);
           }
@@ -558,12 +935,18 @@ export default function App() {
           const catalogRes = await apiClient.getMedicineCatalog();
           const requestedName = (nlu.entities.medicineName || '').toLowerCase();
           const matched =
-            catalogRes.items.find((item) => item.name.toLowerCase().includes(requestedName.split(' ')[0] || 'paracetamol')) ??
-            catalogRes.items[0];
+            (requestedName
+              ? catalogRes.items.find((item) => item.name.toLowerCase().includes(requestedName.split(' ')[0]))
+              : undefined) ?? catalogRes.items[0];
           setWorkflow({ type: 'medicine_catalog', items: catalogRes.items, selectedId: matched.id });
-          const summary = `Found sample listing for ${matched.name} at ${matched.pharmacy} for ${matched.priceInr} rupees. Please review and confirm to place a simulated order.`;
-          appendTurn({ role: 'assistant', text: summary, intent: 'medicine_order', aiSource: nlu.aiSource });
-          speakResponse(summary, nlu.detectedLanguage);
+          const allOptions = catalogRes.items
+            .map((item, idx) => `Option ${idx + 1}: ${item.name} for ${item.priceInr} rupees`)
+            .join('. ');
+          const summary = requestedName
+            ? `Found sample listing for ${matched.name} at ${matched.pharmacy} for ${matched.priceInr} rupees. Say confirm to order, or choose another medicine: ${allOptions}.`
+            : `Sample medicines available: ${allOptions}. Say confirm for option 1, or say option 2, option 3, or the medicine name.`;
+          appendTurn({ role: 'assistant', text: summary, intent: 'medicine_order', aiSource: 'built_in_nlu' });
+          speakResponse(summary, nlu.detectedLanguage, true);
           return;
         }
 
@@ -571,21 +954,29 @@ export default function App() {
           const slotsRes = await apiClient.getDoctorSlots();
           const spec = (nlu.entities.specialty || '').toLowerCase();
           const matched =
-            slotsRes.slots.find((s) => spec && s.specialty.toLowerCase().includes(spec.slice(0, 4))) ??
+            (spec ? slotsRes.slots.find((s) => s.specialty.toLowerCase().includes(spec.slice(0, 4))) : undefined) ??
             slotsRes.slots[0];
           setWorkflow({ type: 'doctor_slots', slots: slotsRes.slots, selectedSlotId: matched.id });
-          const summary = `Sample clinic slot available with ${matched.doctorName} (${matched.specialty}) on ${matched.timeLabel}, fee ${matched.feeInr} rupees. Confirm to book this simulated appointment.`;
-          appendTurn({ role: 'assistant', text: summary, intent: 'doctor_appointment', aiSource: nlu.aiSource });
-          speakResponse(summary, nlu.detectedLanguage);
+          const allSlots = slotsRes.slots
+            .map((s, idx) => `Slot ${idx + 1}: ${s.doctorName}, ${s.specialty}, ${s.timeLabel}, ${s.feeInr} rupees`)
+            .join('. ');
+          const summary = spec
+            ? `Sample slot with ${matched.doctorName} (${matched.specialty}) on ${matched.timeLabel}, fee ${matched.feeInr} rupees. Say confirm to book this appointment.`
+            : `Available sample doctor slots: ${allSlots}. Say confirm for slot 1, or say slot 2, slot 3, or the specialty.`;
+          appendTurn({ role: 'assistant', text: summary, intent: 'doctor_appointment', aiSource: 'built_in_nlu' });
+          speakResponse(summary, nlu.detectedLanguage, true);
           return;
         }
 
         if (nlu.intent === 'electricity_bill') {
           const bill = await apiClient.getElectricityBill();
           setWorkflow({ type: 'electricity_bill', bill });
-          const summary = `Sample ${bill.provider} electricity bill for ${bill.billingMonth}: ${bill.unitsConsumed} units used, amount due is ${bill.amountDueInr} rupees, due on ${bill.dueDate}.`;
-          appendTurn({ role: 'assistant', text: summary, intent: 'electricity_bill', aiSource: nlu.aiSource });
-          speakResponse(summary, nlu.detectedLanguage);
+          const summary =
+            bill.status === 'paid_simulated'
+              ? `Your sample ${bill.provider} electricity bill of ${bill.amountDueInr} rupees is already paid with receipt ${bill.receiptId}.`
+              : `Sample ${bill.provider} electricity bill for ${bill.billingMonth}: ${bill.unitsConsumed} units used, amount due is ${bill.amountDueInr} rupees, due on ${bill.dueDate}. Say pay bill to complete payment by voice.`;
+          appendTurn({ role: 'assistant', text: summary, intent: 'electricity_bill', aiSource: 'built_in_nlu' });
+          speakResponse(summary, nlu.detectedLanguage, true);
           return;
         }
 
@@ -596,16 +987,16 @@ export default function App() {
             selectedLanguage === 'te-IN'
               ? notifRes.items.map((n, i) => `సందేశం ${i + 1}: ${n.teluguSummary}`).join(' ')
               : notifRes.items.map((n, i) => `Notification ${i + 1}: ${n.title}. ${n.body}`).join(' ');
-          appendTurn({ role: 'assistant', text: spoken, intent: 'read_notifications', aiSource: nlu.aiSource });
-          speakResponse(spoken, nlu.detectedLanguage);
+          appendTurn({ role: 'assistant', text: spoken, intent: 'read_notifications', aiSource: 'built_in_nlu' });
+          speakResponse(spoken, nlu.detectedLanguage, true);
           return;
         }
 
         if (nlu.intent === 'open_app') {
           const appName = nlu.entities.appName || 'Phone';
           setWorkflow({ type: 'app_shortcut', appName });
-          appendTurn({ role: 'assistant', text: primaryReply, intent: 'open_app', aiSource: nlu.aiSource });
-          speakResponse(primaryReply, nlu.detectedLanguage);
+          appendTurn({ role: 'assistant', text: primaryReply, intent: 'open_app', aiSource: 'built_in_nlu' });
+          speakResponse(primaryReply, nlu.detectedLanguage, true);
           return;
         }
 
@@ -614,26 +1005,24 @@ export default function App() {
           const searchRes = await apiClient.searchSimulated(query);
           setWorkflow({ type: 'search_results', query, results: searchRes.results });
           const summary = searchRes.results.map((r) => `${r.title}: ${r.summary}`).join(' ');
-          appendTurn({ role: 'assistant', text: summary, intent: 'web_search', aiSource: nlu.aiSource });
-          speakResponse(summary, nlu.detectedLanguage);
+          appendTurn({ role: 'assistant', text: summary, intent: 'web_search', aiSource: 'built_in_nlu' });
+          speakResponse(summary, nlu.detectedLanguage, true);
           return;
         }
 
-        // Default / Help
         appendTurn({
           role: 'assistant',
           text: primaryReply,
           teluguText: nlu.spokenResponseTelugu,
           intent: nlu.intent,
-          aiSource: nlu.aiSource,
+          aiSource: 'built_in_nlu',
         });
-        speakResponse(primaryReply, nlu.detectedLanguage);
+        speakResponse(primaryReply, nlu.detectedLanguage, true);
       } catch (err) {
         speechService.playEarcon('error', settings.audioEarcons);
-        const msg = err instanceof Error ? err.message : 'Something went wrong while understanding your command.';
+        const msg = err instanceof Error ? err.message : 'Unable to process voice command.';
         appendTurn({ role: 'system', text: msg });
-        speakResponse(msg);
-        setPhase('idle');
+        speakResponse(msg, undefined, true);
       }
     },
     [
@@ -642,60 +1031,45 @@ export default function App() {
       handleConfirmCabBooking,
       handleConfirmMedicineOrder,
       handleConfirmPayBill,
+      handleCancelCabBooking,
+      handleDeclineLocation,
+      handleGrantBrowserLocation,
       handleRepeatLast,
       handleRequestCabOtp,
+      handleSpokenPinUtterance,
       loadCabEstimate,
       locationGranted,
       pickupLocationLabel,
       selectedLanguage,
       settings.audioEarcons,
+      settings.speechRate,
       speakResponse,
       turns,
       workflow,
     ]
   );
 
+  useEffect(() => {
+    handleCommandRef.current = handleCommand;
+  }, [handleCommand]);
+
   const handleToggleListening = useCallback(() => {
     if (phase === 'listening') {
+      manualStopRef.current = true;
       speechService.stopListening();
       speechService.playEarcon('listen_stop', settings.audioEarcons);
-      setPhase('idle');
+      if (settings.wakeWordEnabled) {
+        void startWakeStandby();
+      } else {
+        setPhase('idle');
+      }
       return;
     }
 
-    speechService.playEarcon('listen_start', settings.audioEarcons);
-    setInterimTranscript('');
-    setPhase('listening');
+    void startActiveListening();
+  }, [phase, settings.audioEarcons, settings.wakeWordEnabled, startActiveListening, startWakeStandby]);
 
-    const started = speechService.startListening({
-      language: selectedLanguage,
-      onInterim: (text) => setInterimTranscript(text),
-      onFinal: (finalText) => {
-        setInterimTranscript('');
-        void handleCommand(finalText);
-      },
-      onError: (friendlyError) => {
-        speechService.playEarcon('error', settings.audioEarcons);
-        setInterimTranscript('');
-        setPhase('idle');
-        appendTurn({ role: 'system', text: friendlyError });
-        speakResponse(friendlyError);
-      },
-      onEnd: () => {
-        setPhase((prev) => (prev === 'listening' ? 'idle' : prev));
-      },
-    });
-
-    if (!started) {
-      setPhase('idle');
-    }
-  }, [appendTurn, handleCommand, phase, selectedLanguage, settings.audioEarcons, speakResponse]);
-
-  useEffect(() => {
-    toggleListeningRef.current = handleToggleListening;
-  }, [handleToggleListening]);
-
-  // Global keyboard shortcuts: Escape interrupts speech, Space starts/stops mic when not typing
+  // Global keyboard shortcuts: Escape interrupts speech/mic, Space toggles active mic when not typing
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -715,10 +1089,56 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeSection, handleStopSpeaking, handleToggleListening, pinModalOpen]);
 
-  const hasLastMessage = useMemo(
-    () => turns.some((t) => t.role === 'assistant'),
-    [turns]
-  );
+  const hasLastMessage = useMemo(() => turns.some((t) => t.role === 'assistant'), [turns]);
+
+  if (settings.screenlessMode) {
+    const lastAssistant = [...turns].reverse().find((t) => t.role === 'assistant' || t.role === 'system');
+    return (
+      <main
+        className="min-h-screen flex flex-col items-center justify-center bg-slate-950 p-6 text-center text-white"
+        aria-label="Screenless voice-only mode"
+      >
+        <button
+          type="button"
+          onClick={handleToggleListening}
+          aria-label="Tap anywhere to speak or stop listening"
+          className="flex h-64 w-64 flex-col items-center justify-center gap-3 rounded-full border-4 border-yellow-400 bg-slate-900 p-6 shadow-2xl active:scale-95"
+        >
+          <span className="font-display text-2xl font-bold text-yellow-300">
+            {phase === 'listening'
+              ? 'Listening...'
+              : phase === 'standby_wake'
+                ? `Say "${settings.wakeWordPhrase}"`
+                : phase === 'speaking'
+                  ? 'Speaking...'
+                  : 'Tap to Speak'}
+          </span>
+          <span className="text-sm text-slate-300">
+            {pinModalOpen
+              ? 'Say your 4-digit PIN aloud'
+              : interimTranscript || lastAssistant?.text || 'Voice-only mode active'}
+          </span>
+        </button>
+
+        <div className="mt-8 flex flex-wrap items-center justify-center gap-4">
+          <button
+            type="button"
+            onClick={handleRepeatLast}
+            className="min-h-[48px] rounded-xl border border-slate-700 bg-slate-900 px-5 text-sm font-bold text-white hover:bg-slate-800"
+          >
+            Repeat &amp; Listen
+          </button>
+          <button
+            type="button"
+            onClick={() => setSettings((prev) => ({ ...prev, screenlessMode: false }))}
+            className="min-h-[48px] rounded-xl border border-yellow-400 bg-slate-900 px-5 text-sm font-bold text-yellow-300 hover:bg-slate-800"
+          >
+            Show Visual Screen
+          </button>
+        </div>
+      </main>
+    );
+  }
 
   return (
     <div className={`min-h-screen flex flex-col ${settings.largeText ? 'large-text-mode' : ''}`}>
@@ -741,6 +1161,11 @@ export default function App() {
                 <VoiceConsole
                   phase={phase}
                   interimTranscript={interimTranscript}
+                  wakeWordEnabled={settings.wakeWordEnabled}
+                  wakeWordPhrase={settings.wakeWordPhrase}
+                  wakeNeedsGesture={wakeNeedsGesture}
+                  farFieldMicBoost={settings.farFieldMicBoost}
+                  onToggleWakeWord={handleToggleWakeWord}
                   selectedLanguage={selectedLanguage}
                   onSelectLanguage={setSelectedLanguage}
                   onToggleListening={handleToggleListening}
@@ -748,7 +1173,7 @@ export default function App() {
                   onRepeatLast={handleRepeatLast}
                   onCancelOperation={() => {
                     setWorkflow({ type: 'none' });
-                    speakResponse('Current task cancelled.');
+                    speakResponse('Current task cancelled.', undefined, true);
                   }}
                   onSubmitTextCommand={(cmd) => void handleCommand(cmd)}
                   hasLastSpoken={hasLastMessage || Boolean(speechService.getLastSpokenText())}
@@ -761,13 +1186,13 @@ export default function App() {
               <div className="space-y-6 lg:col-span-5">
                 <ActiveWorkflowPanel
                   workflow={workflow}
-                  onGrantBrowserLocation={handleGrantBrowserLocation}
+                  onGrantBrowserLocation={() => handleGrantBrowserLocation()}
                   onUseSampleLocation={handleUseSampleLocation}
                   onDeclineLocation={handleDeclineLocation}
                   onSelectCabCategory={(cat) =>
                     setWorkflow((prev) => (prev.type === 'cab_estimate' ? { ...prev, selectedCategory: cat } : prev))
                   }
-                  onConfirmCabBooking={handleConfirmCabBooking}
+                  onConfirmCabBooking={() => handleConfirmCabBooking()}
                   onRequestCabOtp={handleRequestCabOtp}
                   onCancelCabBooking={(id) => void handleCancelCabBooking(id)}
                   onSelectMedicine={(id) =>
@@ -778,14 +1203,14 @@ export default function App() {
                     setWorkflow((prev) => (prev.type === 'doctor_slots' ? { ...prev, selectedSlotId: slotId } : prev))
                   }
                   onConfirmAppointment={(slotId) => void handleConfirmAppointment(slotId)}
-                  onConfirmPayBill={handleConfirmPayBill}
-                  onSpeakText={(txt) => speakResponse(txt)}
+                  onConfirmPayBill={() => handleConfirmPayBill()}
+                  onSpeakText={(txt) => speakResponse(txt, undefined, true)}
                   onChooseClarificationOption={(cmd) => void handleCommand(cmd)}
                 />
 
                 <ConversationLog
                   turns={turns}
-                  onReplayText={(txt) => speakResponse(txt)}
+                  onReplayText={(txt) => speakResponse(txt, undefined, true)}
                 />
               </div>
             </div>
@@ -808,7 +1233,7 @@ export default function App() {
               isAuthorizedSession={Boolean(authToken)}
               onLockSession={() => {
                 setAuthToken(null);
-                speakResponse('Security session locked.');
+                speakResponse('Security session locked.', undefined, false);
               }}
             />
           )}
@@ -826,12 +1251,15 @@ export default function App() {
       <SecurityPinModal
         isOpen={pinModalOpen}
         actionDescription={pinActionLabel}
+        isListeningForPin={phase === 'listening'}
+        interimPinSpeech={interimTranscript}
+        onStartVoicePinListen={() => void startActiveListening()}
         onVerifyPin={handleVerifyPin}
         onVerifyBiometricDemo={handleVerifyBiometricDemo}
         onCancel={() => {
           setPinModalOpen(false);
           pendingSensitiveActionRef.current = null;
-          speakResponse('Authorization cancelled. Sensitive action was not executed.');
+          speakResponse('Authorization cancelled. Sensitive action was not executed.', undefined, true);
         }}
         errorMessage={pinError}
         isVerifying={pinVerifying}
