@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AlertCircle, Ear, Mic, MicOff, Radio, RotateCcw, Send, Square, Volume2, XCircle } from 'lucide-react';
+import { AlertCircle, Ear, Lock, Mic, MicOff, Radio, RotateCcw, Send, ShieldCheck, Square, Volume2, XCircle } from 'lucide-react';
 import { BRAND_CONFIG } from '../config/branding';
 import type { SpeechSupportInfo } from '../services/speechService';
 import type { LanguageCode } from '../types/assistant';
@@ -13,6 +13,8 @@ interface VoiceConsoleProps {
   wakeWordPhrase: string;
   wakeNeedsGesture: boolean;
   farFieldMicBoost: boolean;
+  isAuthorizedSession: boolean;
+  onLockSession: () => void;
   onToggleWakeWord: () => void;
   selectedLanguage: LanguageCode;
   onSelectLanguage: (lang: LanguageCode) => void;
@@ -67,6 +69,8 @@ export function VoiceConsole({
   wakeWordPhrase,
   wakeNeedsGesture,
   farFieldMicBoost,
+  isAuthorizedSession,
+  onLockSession,
   onToggleWakeWord,
   selectedLanguage,
   onSelectLanguage,
@@ -177,6 +181,32 @@ export function VoiceConsole({
         >
           {wakeWordEnabled ? 'Wake Word: ON' : 'Wake Word: OFF'}
         </button>
+      </div>
+
+      {/* Authorization Status Bar */}
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-950">
+        <div className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-200">
+          {isAuthorizedSession ? (
+            <>
+              <ShieldCheck className="h-4 w-4 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
+              <span>Authorization Active (Short-Lived PIN Token in Memory)</span>
+            </>
+          ) : (
+            <>
+              <Lock className="h-4 w-4 text-slate-600 dark:text-slate-400" aria-hidden="true" />
+              <span>Authorization Locked · Server-Verified PIN Required for Sensitive Actions</span>
+            </>
+          )}
+        </div>
+        {isAuthorizedSession && (
+          <button
+            type="button"
+            onClick={onLockSession}
+            className="min-h-[34px] rounded-lg border border-slate-300 bg-white px-3 text-xs font-bold text-slate-900 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+          >
+            Lock Session
+          </button>
+        )}
       </div>
 
       {/* Server Connectivity / Browser Speech Limitation Notices */}

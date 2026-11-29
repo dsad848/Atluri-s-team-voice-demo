@@ -24,8 +24,18 @@ import type { NluRequest } from './src/types/assistant.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
 
-// Ephemeral in-memory authorization tokens (short-lived, never persisted)
+// Ephemeral in-memory authorization tokens (short-lived, unpredictable, never persisted)
+const TOKEN_TTL_MS = 5 * 60 * 1000;
 const activeAuthTokens = new Map<string, number>();
+
+// Per-client PIN verification rate-limiting & temporary lockout
+const MAX_PIN_ATTEMPTS = 5;
+const PIN_ATTEMPT_WINDOW_MS = 5 * 60 * 1000;
+const PIN_LOCKOUT_MS = 2 * 60 * 1000;
+const pinAttemptStore = new Map<
+  string,
+  { failures: number; windowStartedAt: number; lockedUntil: number }
+>();
 
 function cleanExpiredTokens(): void {
   const now = Date.now();
@@ -36,21 +46,43 @@ function cleanExpiredTokens(): void {
   }
 }
 
+function cleanExpiredPinAttempts(): void {
+  const now = Date.now();
+  for (const [key, entry] of pinAttemptStore.entries()) {
+    if (entry.lockedUntil <= now && now - entry.windowStartedAt > PIN_ATTEMPT_WINDOW_MS) {
+      pinAttemptStore.delete(key);
+    }
+  }
+}
+
+function getClientKey(req: Request): string {
+  return req.ip || req.socket.remoteAddress || 'unknown-client';
+}
+
 function issueAuthToken(): { token: string; expiresAt: number } {
   cleanExpiredTokens();
-  const token = crypto.randomBytes(24).toString('hex');
-  const expiresAt = Date.now() + 15 * 60 * 1000;
+  const token = crypto.randomBytes(32).toString('hex');
+  const expiresAt = Date.now() + TOKEN_TTL_MS;
   activeAuthTokens.set(token, expiresAt);
   return { token, expiresAt };
 }
 
-function hasValidAuthToken(req: Request): boolean {
-  cleanExpiredTokens();
+function extractBearerToken(req: Request): string | null {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return false;
+    return null;
   }
   const token = authHeader.slice('Bearer '.length).trim();
+  if (!/^[a-f0-9]{64}$/.test(token)) {
+    return null;
+  }
+  return token;
+}
+
+function hasValidAuthToken(req: Request): boolean {
+  cleanExpiredTokens();
+  const token = extractBearerToken(req);
+  if (!token) return false;
   const expiresAt = activeAuthTokens.get(token);
   return typeof expiresAt === 'number' && expiresAt > Date.now();
 }
@@ -76,35 +108,81 @@ async function startServer() {
   });
 
   app.post('/api/security/verify-pin', (req: Request, res: Response) => {
-    const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
-    const method = req.body?.method === 'biometric_demo' ? 'biometric_demo' : 'pin';
+    cleanExpiredPinAttempts();
+    const now = Date.now();
+    const clientKey = getClientKey(req);
+    const existing = pinAttemptStore.get(clientKey);
 
-    if (method === 'biometric_demo') {
-      const { token, expiresAt } = issueAuthToken();
-      res.json({
-        verified: true,
-        simulatedBiometric: true,
-        token,
-        expiresAt,
+    if (existing && existing.lockedUntil > now) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((existing.lockedUntil - now) / 1000));
+      res.status(429).json({
+        verified: false,
+        lockedOut: true,
+        retryAfterSeconds,
+        error: `Too many incorrect PIN attempts. PIN verification is temporarily locked for ${retryAfterSeconds} seconds.`,
       });
       return;
     }
 
+    const method = req.body?.method;
+    if (method !== undefined && method !== 'pin') {
+      res.status(400).json({
+        verified: false,
+        error: 'Simulated biometric demo cannot authorize sensitive actions. Please verify with your security PIN.',
+      });
+      return;
+    }
+
+    const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
     if (!/^\d{4,6}$/.test(pin)) {
       res.status(400).json({ verified: false, error: 'PIN must be 4 to 6 digits.' });
       return;
     }
 
     if (!verifyPinConstantTime(pin)) {
+      const withinWindow = existing && now - existing.windowStartedAt <= PIN_ATTEMPT_WINDOW_MS;
+      const nextFailures = withinWindow ? existing.failures + 1 : 1;
+      const windowStartedAt = withinWindow ? existing.windowStartedAt : now;
+      const lockedOut = nextFailures >= MAX_PIN_ATTEMPTS;
+      const lockedUntil = lockedOut ? now + PIN_LOCKOUT_MS : 0;
+
+      pinAttemptStore.set(clientKey, {
+        failures: nextFailures,
+        windowStartedAt,
+        lockedUntil,
+      });
+
+      if (lockedOut) {
+        const retryAfterSeconds = Math.ceil(PIN_LOCKOUT_MS / 1000);
+        res.status(429).json({
+          verified: false,
+          lockedOut: true,
+          retryAfterSeconds,
+          error: `Too many incorrect PIN attempts. PIN verification is temporarily locked for ${retryAfterSeconds} seconds.`,
+        });
+        return;
+      }
+
+      const remainingAttempts = MAX_PIN_ATTEMPTS - nextFailures;
       res.status(401).json({
         verified: false,
-        error: 'Incorrect security PIN. For this demo, enter 1234.',
+        remainingAttempts,
+        error: `Incorrect security PIN. ${remainingAttempts} attempt${remainingAttempts === 1 ? '' : 's'} remaining before temporary lockout.`,
       });
       return;
     }
 
+    pinAttemptStore.delete(clientKey);
     const { token, expiresAt } = issueAuthToken();
     res.json({ verified: true, token, expiresAt });
+  });
+
+  app.post('/api/security/logout', (req: Request, res: Response) => {
+    const token = extractBearerToken(req);
+    if (token) {
+      activeAuthTokens.delete(token);
+    }
+    res.json({ locked: true });
   });
 
   app.post('/api/assistant/understand', async (req: Request, res: Response) => {
@@ -142,13 +220,12 @@ async function startServer() {
 
   app.post('/api/services/cab/book', (req: Request, res: Response) => {
     const explicitConfirmed = req.body?.explicitConfirmed === true;
-    const requirePin = req.body?.requirePin !== false;
     if (!explicitConfirmed) {
       res.status(400).json({ error: 'Explicit user confirmation is required before booking a cab.' });
       return;
     }
-    if (requirePin && !hasValidAuthToken(req)) {
-      res.status(401).json({ error: 'Security PIN or biometric authorization is required before booking.' });
+    if (!hasValidAuthToken(req)) {
+      res.status(401).json({ error: 'Valid PIN authorization is required before booking a cab.' });
       return;
     }
 
@@ -170,14 +247,13 @@ async function startServer() {
   app.post('/api/services/cab/otp', (req: Request, res: Response) => {
     const bookingId = typeof req.body?.bookingId === 'string' ? req.body.bookingId.trim() : '';
     const explicitOtpRequest = req.body?.explicitOtpRequest === true;
-    const requirePin = req.body?.requirePin !== false;
 
     if (!explicitOtpRequest) {
       res.status(400).json({ error: 'Test OTP can only be accessed when explicitly requested by the user.' });
       return;
     }
-    if (requirePin && !hasValidAuthToken(req)) {
-      res.status(401).json({ error: 'Verify security PIN before reading the test OTP aloud.' });
+    if (!hasValidAuthToken(req)) {
+      res.status(401).json({ error: 'Valid PIN authorization is required before reading the test OTP aloud.' });
       return;
     }
 
@@ -196,8 +272,25 @@ async function startServer() {
   });
 
   app.post('/api/services/cab/cancel', (req: Request, res: Response) => {
+    const explicitConfirmed = req.body?.explicitConfirmed === true;
+    if (!explicitConfirmed) {
+      res.status(400).json({ error: 'Explicit user confirmation is required before cancelling a cab.' });
+      return;
+    }
+    if (!hasValidAuthToken(req)) {
+      res.status(401).json({ error: 'Valid PIN authorization is required before cancelling a cab.' });
+      return;
+    }
     const bookingId = typeof req.body?.bookingId === 'string' ? req.body.bookingId.trim() : '';
+    if (!bookingId) {
+      res.status(400).json({ error: 'Booking ID is required.' });
+      return;
+    }
     const cancelled = cancelSimulatedCabBooking(bookingId);
+    if (!cancelled) {
+      res.status(404).json({ error: 'Simulated cab booking not found.' });
+      return;
+    }
     res.json({ cancelled });
   });
 
@@ -208,13 +301,12 @@ async function startServer() {
 
   app.post('/api/services/medicine/order', (req: Request, res: Response) => {
     const explicitConfirmed = req.body?.explicitConfirmed === true;
-    const requirePin = req.body?.requirePin !== false;
     if (!explicitConfirmed) {
       res.status(400).json({ error: 'Explicit user confirmation is required before placing a medicine order.' });
       return;
     }
-    if (requirePin && !hasValidAuthToken(req)) {
-      res.status(401).json({ error: 'Security authorization is required before placing an order.' });
+    if (!hasValidAuthToken(req)) {
+      res.status(401).json({ error: 'Valid PIN authorization is required before placing an order.' });
       return;
     }
     const medicineId = typeof req.body?.medicineId === 'string' ? req.body.medicineId : 'med-paracetamol';
@@ -238,6 +330,10 @@ async function startServer() {
       res.status(400).json({ error: 'Explicit confirmation required before booking an appointment.' });
       return;
     }
+    if (!hasValidAuthToken(req)) {
+      res.status(401).json({ error: 'Valid PIN authorization is required before booking an appointment.' });
+      return;
+    }
     const slotId = typeof req.body?.slotId === 'string' ? req.body.slotId : 'slot-1';
     res.json(createSimulatedAppointment(slotId));
   });
@@ -249,13 +345,12 @@ async function startServer() {
 
   app.post('/api/services/electricity/pay', (req: Request, res: Response) => {
     const explicitConfirmed = req.body?.explicitConfirmed === true;
-    const requirePin = req.body?.requirePin !== false;
     if (!explicitConfirmed) {
       res.status(400).json({ error: 'Explicit confirmation required before simulated bill payment.' });
       return;
     }
-    if (requirePin && !hasValidAuthToken(req)) {
-      res.status(401).json({ error: 'Security PIN or biometric authorization is required for payment.' });
+    if (!hasValidAuthToken(req)) {
+      res.status(401).json({ error: 'Valid PIN authorization is required for bill payment.' });
       return;
     }
     res.json(paySimulatedElectricityBill());

@@ -52,14 +52,21 @@ export const apiClient = {
       body: JSON.stringify(payload),
     }),
 
-  verifySecurityPin: (pin: string, method: 'pin' | 'biometric_demo' = 'pin') =>
-    fetchWithTimeout<{ verified: boolean; token: string; expiresAt: number; simulatedBiometric?: boolean }>(
+  verifySecurityPin: (pin: string) =>
+    fetchWithTimeout<{ verified: boolean; token: string; expiresAt: number }>(
       '/api/security/verify-pin',
       {
         method: 'POST',
-        body: JSON.stringify({ pin, method }),
+        body: JSON.stringify({ pin, method: 'pin' }),
       }
     ),
+
+  logoutSecuritySession: (authToken: string | null) =>
+    fetchWithTimeout<{ locked: boolean }>('/api/security/logout', {
+      method: 'POST',
+      headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
+      body: JSON.stringify({}),
+    }),
 
   estimateCab: (pickup: string, destination: string) =>
     fetchWithTimeout<CabEstimateResponse>('/api/services/cab/estimate', {
@@ -73,7 +80,6 @@ export const apiClient = {
       destination: string;
       categoryId: 'auto' | 'mini' | 'sedan';
       explicitConfirmed: boolean;
-      requirePin: boolean;
     },
     authToken: string | null
   ) =>
@@ -83,27 +89,28 @@ export const apiClient = {
       body: JSON.stringify(params),
     }),
 
-  requestCabOtp: (bookingId: string, requirePin: boolean, authToken: string | null) =>
+  requestCabOtp: (bookingId: string, authToken: string | null) =>
     fetchWithTimeout<{ simulated: true; bookingId: string; testOtp: string; spokenOtpMessage: string }>(
       '/api/services/cab/otp',
       {
         method: 'POST',
         headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
-        body: JSON.stringify({ bookingId, explicitOtpRequest: true, requirePin }),
+        body: JSON.stringify({ bookingId, explicitOtpRequest: true }),
       }
     ),
 
-  cancelCabBooking: (bookingId: string) =>
+  cancelCabBooking: (bookingId: string, authToken: string | null) =>
     fetchWithTimeout<{ cancelled: boolean }>('/api/services/cab/cancel', {
       method: 'POST',
-      body: JSON.stringify({ bookingId }),
+      headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
+      body: JSON.stringify({ bookingId, explicitConfirmed: true }),
     }),
 
   getMedicineCatalog: () =>
     fetchWithTimeout<{ simulated: true; items: MedicineCatalogItem[] }>('/api/services/medicine/catalog'),
 
   orderMedicine: (
-    params: { medicineId: string; quantity: number; explicitConfirmed: boolean; requirePin: boolean },
+    params: { medicineId: string; quantity: number; explicitConfirmed: boolean },
     authToken: string | null
   ) =>
     fetchWithTimeout<MedicineOrderState>('/api/services/medicine/order', {
@@ -115,19 +122,20 @@ export const apiClient = {
   getDoctorSlots: () =>
     fetchWithTimeout<{ simulated: true; slots: DoctorSlot[] }>('/api/services/appointments/slots'),
 
-  bookAppointment: (slotId: string) =>
+  bookAppointment: (slotId: string, authToken: string | null) =>
     fetchWithTimeout<AppointmentState>('/api/services/appointments/book', {
       method: 'POST',
+      headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
       body: JSON.stringify({ slotId, explicitConfirmed: true }),
     }),
 
   getElectricityBill: () => fetchWithTimeout<ElectricityBillInfo>('/api/services/electricity/bill'),
 
-  payElectricityBill: (requirePin: boolean, authToken: string | null) =>
+  payElectricityBill: (authToken: string | null) =>
     fetchWithTimeout<ElectricityBillInfo>('/api/services/electricity/pay', {
       method: 'POST',
       headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
-      body: JSON.stringify({ explicitConfirmed: true, requirePin }),
+      body: JSON.stringify({ explicitConfirmed: true }),
     }),
 
   getNotifications: () =>

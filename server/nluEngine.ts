@@ -453,7 +453,7 @@ export function understandLocally(payload: NluRequest): NluResponse {
         needsClarification: false,
         requiresLocationPermission: false,
         requiresUserConfirmation: true,
-        requiresSecurityPin: false,
+        requiresSecurityPin: true,
         entities: { optionIndex: optIdx, specialty: specChoice },
         spokenResponse: 'Booking your selected doctor slot.',
         spokenResponseTelugu: 'మీ డాక్టర్ అపాయింట్మెంట్ బుక్ చేస్తున్నాను.',
@@ -614,7 +614,7 @@ export function understandLocally(payload: NluRequest): NluResponse {
       needsClarification: false,
       requiresLocationPermission: false,
       requiresUserConfirmation: true,
-      requiresSecurityPin: false,
+      requiresSecurityPin: true,
       entities: { specialty },
       spokenResponse: 'Checking available sample doctor appointment slots.',
       spokenResponseTelugu: 'అందుబాటులో ఉన్న డాక్టర్ స్లాట్లను చూస్తున్నాను.',
@@ -679,8 +679,8 @@ export function understandLocally(payload: NluRequest): NluResponse {
     };
   }
 
-  // 16. Help
-  if (/\b(help|what can you do|commands|options)\b|సహాయం/.test(norm)) {
+  // 16. Help (skip if user asked about a specific ambiguous booking/order so it routes to clarify)
+  if (!/\b(book|booking|order|reserve)\b/i.test(norm) && /\b(help|what can you do|commands|options)\b|సహాయం/.test(norm)) {
     return {
       intent: 'help',
       confidence: 0.94,

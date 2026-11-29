@@ -16,24 +16,27 @@ Built as a functional hackathon prototype, Voice Access prioritizes **English (`
 - **Clarification & Control**: Asks short follow-up questions instead of guessing unclear requests, and lets users interrupt or cancel operations (`Escape` or button) at any time.
 
 ### Security & Privacy Safeguards
-- **Explicit Location Permission**: Requests permission before accessing browser GPS or falling back to a clearly labeled sample pickup point.
-- **Voice-Spoofing Defense**: Sensitive actions (confirming a cab booking, placing a medicine order, paying a utility bill, or reading a test OTP) require server-verified PIN authorization (demo PIN: `1234`) or simulated biometric confirmation so a bystander speaking aloud cannot trigger sensitive actions.
-- **On-Demand Test OTP**: Ride test OTPs are kept hidden on the server and are only disclosed and read aloud when explicitly requested by the user after authorization.
-- **Zero External API Dependency**: All natural-language intent parsing and simulated services run locally on the Express server with no external API keys or rate limits.
+- **Explicit Location Permission**: Requests browser GPS permission first before falling back (only on user choice or denial) to a clearly labeled sample Vijayawada pickup point.
+- **Server-Enforced PIN Authorization & Rate Limiting**: All sensitive actions (cab booking, cab cancellation, reading the simulated cab test OTP, medicine ordering, doctor appointment booking, and simulated electricity bill payment) require explicit user confirmation AND a server-verified PIN authorization token (default demo PIN: `1234`, configurable via `DEMO_SECURITY_PIN`). Repeated incorrect PIN attempts trigger temporary lockout (`HTTP 429`), and failed attempts never reveal the expected PIN.
+- **Short-Lived In-Memory Session Tokens**: Authorization uses 256-bit random Bearer tokens held in React memory and server memory for 5 minutes (never stored in `localStorage` or `sessionStorage`). Biometric authentication is **unavailable** in this browser prototype and cannot authorize actions.
+- **On-Demand Test OTP**: Ride test OTPs remain hidden on the server until explicitly requested and authorized with a valid PIN session.
+- **Zero External API Dependency**: All natural-language intent parsing and simulated service adapters run locally on the Express server with no external AI API keys or external quotas.
 
 ---
 
-## Implemented vs. Simulated Features
+## Real Browser Capabilities vs. Simulated Services
 
-| Feature | Status | Notes |
+| Capability | Category | Details |
 | --- | --- | --- |
-| Voice Input & Wake Word (English / Telugu) | **Real (Browser Web Speech API + Far-Field DSP)** | Uses `getUserMedia` AGC/noise suppression + `SpeechRecognition` (`maxAlternatives: 3`). Falls back to text input if browser STT is unsupported. |
-| Spoken Responses (TTS) | **Real (Browser SpeechSynthesis)** | Adjustable rate, interrupt, and repeat-and-listen controls. Uses device `te-IN` / `en-IN` voices when installed. |
-| Natural Language Understanding | **Built-in Multilingual NLU (`server/nluEngine.ts`)** | Self-contained English, Telugu, and Tenglish parser with far-field phonetic tolerance and zero external API keys or quotas. |
-| Security PIN Verification | **Real Server Check (Demo PIN)** | Constant-time server verification issuing ephemeral in-memory Bearer tokens (`1234` default demo PIN). Biometric button is a simulated demo trigger. |
-| Cab Booking & Test OTP | **Simulated Workflow** | Demonstrates location permission, sample Vijayawada fares (Auto/Mini/Sedan), confirmation, booking status, and on-demand test OTP readout. |
-| Medicine, Doctor, Electricity Bill, Alerts | **Simulated Workflows** | Complete interactive multi-step demonstrations using clearly labeled sample catalogs, clinic slots, APSPDCL bill figures, and notifications. |
-| Native Android App Launching | **Simulated Web Bridge** | Explains browser sandbox limits; future production version connects via Android Accessibility Service / App Links. |
+| Voice Input & Wake Word (`"Sardhan"`) | **Real (Browser Web Speech API + Far-Field DSP)** | Uses `navigator.mediaDevices.getUserMedia` (AGC, noise suppression, echo cancellation, 85Hz high-pass filter, `DynamicsCompressorNode`) and browser `SpeechRecognition` (`en-IN` / `te-IN`). Text input fallback is always active if browser STT is unavailable. |
+| Spoken Responses (TTS) | **Real (Browser SpeechSynthesis)** | Speaks replies aloud with adjustable rate (`0.75x–1.50x`), interrupt (`Escape`), and continuous `Repeat & Listen` follow-up mic reopening. |
+| Browser Geolocation Prompt | **Real (Browser Geolocation API)** | Prompts for real device coordinates when granted; uses a clearly labeled sample Vijayawada pickup only if declined or unavailable. |
+| Multilingual NLU (`server/nluEngine.ts`) | **Real (Self-Contained Server NLU)** | Built-in English, Telugu, and mixed Tenglish intent parser with far-field phonetic normalization and zero external AI API dependencies. |
+| Server PIN Auth & Rate Limiting | **Real (Express Auth Gate)** | Constant-time SHA-256 PIN check, per-client lockout after 5 wrong attempts, 5-minute unpredictable Bearer tokens, and mandatory `explicitConfirmed` checks on every sensitive route. |
+| Biometric Auth (Fingerprint / Face ID) | **Unavailable (Not Active)** | Disabled demonstration control only; hardware WebAuthn/biometric verification is not implemented in this prototype. |
+| Cab Booking, Cancellation & Test OTP | **Simulated Backend Service** | Sample Vijayawada routes, Auto/Mini/Sedan fares, driver/vehicle cards, and sample OTP readout. No real rides are dispatched. |
+| Medicine, Doctor Slots, Electricity Bill, Search & Alerts | **Simulated Backend Services** | In-memory sample pharmacy catalog, sample regional clinic slots, sample APSPDCL bill, sample notifications, and sample search summaries. No real orders, bookings, or payments occur. |
+| Native Android App Launching | **Simulated Web Bridge** | Demonstrates intent routing (`Phone`, `Maps`, `Messages`) while explaining browser sandbox limits; real app control requires an Android Accessibility companion service. |
 
 ---
 
@@ -106,7 +109,7 @@ Then visit `http://localhost:3000`.
 3. Click **Repeat & Listen** -> Confirm the last result is repeated aloud and the microphone automatically re-opens for your next spoken reply.
 4. Run `"Book a cab to Vijayawada railway station"` (or `"విజయవాడ రైల్వే స్టేషన్‌కు క్యాబ్ బుక్ చేయి"`).
 5. Grant or select sample location -> Verify sample Auto/Mini/Sedan fares are displayed and read aloud.
-6. Confirm by voice -> Verify Security PIN (`1234`) can be spoken aloud (`"one two three four"`) before booking or payment completes, and test OTP stays hidden until explicitly requested.
+6. Confirm by voice -> Verify Security PIN (`1234` default) can be spoken aloud (`"one two three four"`) before booking, cancellation, appointment booking, medicine ordering, bill payment, or OTP readout completes, and verify that repeated wrong PINs trigger temporary lockout.
 7. Test unclear input (e.g. `"hello"` or `"booking"`) -> Confirm the assistant asks a clarifying question instead of guessing.
 
 ---

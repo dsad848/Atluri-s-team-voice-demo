@@ -455,7 +455,7 @@ export function ActiveWorkflowPanel({
             onClick={() => onConfirmAppointment(workflow.selectedSlotId)}
             className="min-h-[52px] w-full rounded-xl bg-blue-700 px-5 py-3 text-base font-bold text-white hover:bg-blue-800"
           >
-            Confirm Simulated Appointment
+            Confirm Simulated Appointment (Requires PIN)
           </button>
         </div>
       )}

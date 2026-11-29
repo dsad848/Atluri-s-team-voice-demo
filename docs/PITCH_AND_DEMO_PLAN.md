@@ -20,9 +20,9 @@
 - **Flow shown on screen & heard aloud:**
   1. Assistant asks for **Location Permission** first, and the user confirms by voice (`"Yes"`).
   2. Sample pickup (`MG Road, Vijayawada`) and destination (`Vijayawada Railway Station`) load with Auto, Comfort Mini, and Prime Sedan **sample fares read aloud**.
-  3. User confirms by voice (`"Confirm Mini"`) -> **Security PIN modal** opens and listens immediately so the user can speak their 4-digit PIN (`"one two three four"`) hands-free, blocking unauthorized voice spoofing.
+  3. User confirms by voice (`"Confirm Mini"`) -> **Security PIN modal** opens and listens immediately so the user can speak their security PIN (`"one two three four"`) hands-free. Server verifies the PIN (with rate-limited lockout protection) and issues a short-lived in-memory Bearer token.
   4. Booking confirms with clearly labeled simulated driver/vehicle details.
-  5. **Test OTP remains hidden** until user explicitly taps/asks *"Read my cab OTP aloud"*, then speaks the 4-digit test OTP aloud.
+  5. **Test OTP remains hidden** until user explicitly taps/asks *"Read my cab OTP aloud"* with valid PIN authorization, then reads the 4-digit test OTP aloud.
 
 ### 1:45 – 2:25 | Clarification & Additional Everyday Workflows
 - **Visual:**
@@ -51,7 +51,8 @@
 - **Our Solution (Voice Access):**
   - Bilingual English + Telugu (and Tenglish) voice-first assistant with a modular multi-language architecture.
   - Plans and walks users through structured workflows (cabs, medicines, doctor slots, electricity bills, alerts) entirely via spoken feedback.
-  - Protects sensitive actions (confirmations, payments, OTP readout) behind explicit user confirmation and PIN/biometric verification.
+  - Protects all sensitive actions (cab booking/cancellation, medicine orders, doctor appointments, bill payments, OTP readout) behind explicit user confirmation and server-verified PIN authorization with rate limiting (biometric hardware auth is not active in this browser prototype).
+  - Clearly distinguishes real browser features (Web Speech API STT, SpeechSynthesis TTS, Geolocation prompt, constant-time server PIN auth) from clearly labeled simulated service workflows (cabs, pharmacy, clinics, APSPDCL bill, alerts).
 
 ### Slide 3: Target Users & Estimated Potential Reach
 - **Primary Users:**

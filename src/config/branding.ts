@@ -2,7 +2,6 @@ export const BRAND_CONFIG = {
   appName: 'Voice Access',
   shortTagline: 'Voice-first digital access in Indian languages',
   hackathonTrack: 'Accessible Voice Interface Prototype',
-  demoSecurityPinHint: '1234',
   supportedLanguages: [
     {
       code: 'en-IN' as const,

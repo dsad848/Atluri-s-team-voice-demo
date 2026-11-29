@@ -189,7 +189,6 @@ export interface AccessibilitySettings {
   speechRate: number;
   autoListenAfterReply: boolean;
   audioEarcons: boolean;
-  securityPinRequired: boolean;
   wakeWordEnabled: boolean;
   wakeWordPhrase: string;
   farFieldMicBoost: boolean;

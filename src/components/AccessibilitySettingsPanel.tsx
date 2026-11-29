@@ -292,22 +292,22 @@ export function AccessibilitySettingsPanel({
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-950">
           <div>
             <div className="text-sm font-bold text-slate-950 dark:text-white">
-              Require PIN / Biometric Authorization for Sensitive Actions
+              Server-Enforced PIN Authorization (Always Active)
             </div>
             <div className="text-xs text-slate-600 dark:text-slate-400">
-              Prevents bystanders from confirming bookings, bill payments, or reading OTPs via voice alone. Demo PIN: 1234.
+              All sensitive actions (cab booking/cancellation, OTP readout, medicine orders, appointments, and bill payments) require a short-lived server-verified PIN token held only in memory. Biometric authentication is unavailable in this web prototype.
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              role="switch"
-              aria-checked={settings.securityPinRequired}
-              onClick={() => toggleSetting('securityPinRequired')}
-              className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-4 text-xs font-bold text-slate-900 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+            <span
+              className={`inline-flex min-h-[40px] items-center rounded-xl px-3.5 text-xs font-bold ${
+                isAuthorizedSession
+                  ? 'border border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200'
+                  : 'border border-slate-300 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+              }`}
             >
-              {settings.securityPinRequired ? 'PIN Lock: ON' : 'PIN Lock: OFF'}
-            </button>
+              {isAuthorizedSession ? 'Authorized Session Active' : 'Locked · PIN Required'}
+            </span>
             {isAuthorizedSession && (
               <button
                 type="button"

@@ -103,18 +103,18 @@ export function HackathonDocsView({ aiConfigured, speechSupport }: HackathonDocs
               <li>Far-field microphone DSP (AGC, noise suppression, echo cancellation)</li>
               <li>Wake word standby (&ldquo;Sardhan&rdquo;) &amp; continuous follow-up listening after replies/repeats</li>
               <li>Built-in server-side NLU for English, Telugu, and Tenglish (zero external API keys or quotas)</li>
-              <li>Voice-confirmable workflows, spoken PIN entry, &amp; ephemeral Bearer token gating</li>
+              <li>Server-enforced PIN authorization (with rate limiting &amp; lockout), spoken PIN entry, &amp; short-lived Bearer tokens</li>
               <li>Interactive multi-step cab, medicine, doctor, bill &amp; alert flows</li>
             </ul>
           </div>
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 dark:border-slate-800 dark:bg-slate-950">
             <h2 className="font-display text-base font-bold text-slate-950 dark:text-white">
-              Simulated for Prototype Safety
+              Simulated / Not Active in Prototype
             </h2>
             <ul className="mt-2.5 space-y-2 text-sm text-slate-700 dark:text-slate-300">
               <li>Cab fleet dispatch, sample fares, driver info, and test OTPs</li>
               <li>Pharmacy inventory, clinic slots, and APSPDCL bill balances</li>
-              <li>Biometric touch confirmation &amp; Android native app-launch bridge</li>
+              <li>Biometric hardware authentication (unavailable in browser) &amp; Android app-launch bridge</li>
               <li>Future integrations: ONDC Mobility, ABDM/eSanjeevani, BBPS UPI, Android Accessibility Service</li>
             </ul>
           </div>

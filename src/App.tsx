@@ -38,6 +38,7 @@ export default function App() {
 
   // Ephemeral auth token kept strictly in React memory (never persisted to localStorage)
   const [authToken, setAuthToken] = useState<string | null>(null);
+  const [authTokenExpiresAt, setAuthTokenExpiresAt] = useState<number | null>(null);
   const [pinModalOpen, setPinModalOpen] = useState<boolean>(false);
   const [pinActionLabel, setPinActionLabel] = useState<string>('');
   const [pinError, setPinError] = useState<string | null>(null);
@@ -50,7 +51,6 @@ export default function App() {
     speechRate: 1.0,
     autoListenAfterReply: true,
     audioEarcons: true,
-    securityPinRequired: true,
     wakeWordEnabled: true,
     wakeWordPhrase: 'Sardhan',
     farFieldMicBoost: true,
@@ -77,6 +77,22 @@ export default function App() {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', settings.highContrast);
   }, [settings.highContrast]);
+
+  // Automatically clear expired in-memory authorization token
+  useEffect(() => {
+    if (!authToken || !authTokenExpiresAt) return undefined;
+    const remainingMs = authTokenExpiresAt - Date.now();
+    if (remainingMs <= 0) {
+      setAuthToken(null);
+      setAuthTokenExpiresAt(null);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      setAuthToken(null);
+      setAuthTokenExpiresAt(null);
+    }, remainingMs);
+    return () => window.clearTimeout(timer);
+  }, [authToken, authTokenExpiresAt]);
 
   // Check backend readiness on mount
   useEffect(() => {
@@ -356,28 +372,48 @@ export default function App() {
     }
   }, [settings.wakeWordEnabled]);
 
+  const isAuthorizedSession = Boolean(authToken && authTokenExpiresAt && Date.now() < authTokenExpiresAt);
+
+  const clearAuthSession = useCallback(() => {
+    setAuthToken(null);
+    setAuthTokenExpiresAt(null);
+  }, []);
+
+  const handleLockSession = useCallback(
+    (speakConfirmation = true) => {
+      const currentToken = authToken;
+      clearAuthSession();
+      if (currentToken) {
+        void apiClient.logoutSecuritySession(currentToken).catch(() => {});
+      }
+      if (speakConfirmation) {
+        speakResponse('Security session locked.', undefined, false);
+      }
+    },
+    [authToken, clearAuthSession, speakResponse]
+  );
+
   const requestSecurityAuthorization = useCallback(
     (description: string, action: (token: string | null) => Promise<void>) => {
-      if (!settings.securityPinRequired) {
+      if (authToken && authTokenExpiresAt && Date.now() < authTokenExpiresAt) {
         void action(authToken);
         return;
       }
       if (authToken) {
-        void action(authToken);
-        return;
+        clearAuthSession();
       }
       pendingSensitiveActionRef.current = action;
       setPinActionLabel(description);
       setPinError(null);
       setPinModalOpen(true);
-      // Automatically open voice listening after speaking so user enters PIN by voice!
+      // Automatically open voice listening after speaking so user enters PIN by voice
       speakResponse(
-        'Security authorization is required. Please say your 4-digit PIN aloud, or say cancel.',
+        'Server PIN authorization is required. Please say your 4 to 6 digit security PIN aloud, or say cancel.',
         undefined,
         true
       );
     },
-    [authToken, settings.securityPinRequired, speakResponse]
+    [authToken, authTokenExpiresAt, clearAuthSession, speakResponse]
   );
 
   const handleVerifyPin = useCallback(
@@ -385,8 +421,9 @@ export default function App() {
       setPinVerifying(true);
       setPinError(null);
       try {
-        const res = await apiClient.verifySecurityPin(pin, 'pin');
+        const res = await apiClient.verifySecurityPin(pin);
         setAuthToken(res.token);
+        setAuthTokenExpiresAt(res.expiresAt);
         setPinModalOpen(false);
         speechService.playEarcon('success', settings.audioEarcons);
         const pending = pendingSensitiveActionRef.current;
@@ -398,35 +435,13 @@ export default function App() {
         speechService.playEarcon('error', settings.audioEarcons);
         const msg = err instanceof Error ? err.message : 'PIN verification failed.';
         setPinError(msg);
-        speakResponse(`${msg} Please say your 4-digit PIN again, or say cancel.`, undefined, true);
+        speakResponse(`${msg} Please say your security PIN again, or say cancel.`, undefined, true);
       } finally {
         setPinVerifying(false);
       }
     },
     [settings.audioEarcons, speakResponse]
   );
-
-  const handleVerifyBiometricDemo = useCallback(async () => {
-    setPinVerifying(true);
-    setPinError(null);
-    try {
-      const res = await apiClient.verifySecurityPin('', 'biometric_demo');
-      setAuthToken(res.token);
-      setPinModalOpen(false);
-      speechService.playEarcon('success', settings.audioEarcons);
-      const pending = pendingSensitiveActionRef.current;
-      pendingSensitiveActionRef.current = null;
-      if (pending) {
-        await pending(res.token);
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Biometric authorization failed.';
-      setPinError(msg);
-      speakResponse(msg, undefined, true);
-    } finally {
-      setPinVerifying(false);
-    }
-  }, [settings.audioEarcons, speakResponse]);
 
   const handleSpokenPinUtterance = useCallback(
     async (utterance: string) => {
@@ -439,8 +454,11 @@ export default function App() {
         return;
       }
       if (parsed.type === 'biometric') {
-        appendTurn({ role: 'user', text: 'Use biometric authorization' });
-        await handleVerifyBiometricDemo();
+        appendTurn({ role: 'user', text: 'Requested biometric authorization' });
+        const msg =
+          'Biometric authentication is unavailable in this browser demonstration. Please say your 4 to 6 digit security PIN, or say cancel.';
+        setPinError(msg);
+        speakResponse(msg, undefined, true);
         return;
       }
       if (parsed.type === 'pin') {
@@ -448,10 +466,10 @@ export default function App() {
         await handleVerifyPin(parsed.pin);
         return;
       }
-      setPinError('Could not recognize 4 digits. Please say your 4-digit PIN clearly (e.g., one two three four).');
-      speakResponse('I did not catch four digits. Please say your 4-digit PIN clearly, or say cancel.', undefined, true);
+      setPinError('Could not recognize 4 to 6 digits. Please say your PIN clearly (e.g., one two three four).');
+      speakResponse('I did not catch four digits. Please say your security PIN clearly, or say cancel.', undefined, true);
     },
-    [appendTurn, handleVerifyBiometricDemo, handleVerifyPin, speakResponse]
+    [appendTurn, handleVerifyPin, speakResponse]
   );
 
   useEffect(() => {
@@ -545,7 +563,6 @@ export default function App() {
             destination,
             categoryId,
             explicitConfirmed: true,
-            requirePin: settings.securityPinRequired,
           },
           token
         );
@@ -557,13 +574,13 @@ export default function App() {
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Cab booking failed.';
         if (/401|authorization|pin/i.test(msg)) {
-          setAuthToken(null);
+          clearAuthSession();
         }
         appendTurn({ role: 'system', text: msg });
         speakResponse(msg, undefined, true);
       }
     },
-    [appendTurn, settings.audioEarcons, settings.securityPinRequired, speakResponse]
+    [appendTurn, clearAuthSession, settings.audioEarcons, speakResponse]
   );
 
   const handleConfirmCabBooking = useCallback(
@@ -587,7 +604,7 @@ export default function App() {
     async (bookingId: string, token: string | null) => {
       setPhase('processing');
       try {
-        const res = await apiClient.requestCabOtp(bookingId, settings.securityPinRequired, token);
+        const res = await apiClient.requestCabOtp(bookingId, token);
         setWorkflow((prev) =>
           prev.type === 'cab_booked'
             ? { ...prev, booking: { ...prev.booking, revealedTestOtp: res.testOtp } }
@@ -597,14 +614,14 @@ export default function App() {
         speakResponse(res.spokenOtpMessage, undefined, true);
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unable to retrieve test OTP.';
-        if (/authorization|pin/i.test(msg)) {
-          setAuthToken(null);
+        if (/401|authorization|pin/i.test(msg)) {
+          clearAuthSession();
         }
         appendTurn({ role: 'system', text: msg });
         speakResponse(msg, undefined, true);
       }
     },
-    [appendTurn, settings.securityPinRequired, speakResponse]
+    [appendTurn, clearAuthSession, speakResponse]
   );
 
   const handleRequestCabOtp = useCallback(
@@ -618,16 +635,32 @@ export default function App() {
   );
 
   const handleCancelCabBooking = useCallback(
-    async (bookingId: string) => {
-      await apiClient.cancelCabBooking(bookingId).catch(() => {});
-      setWorkflow((prev) =>
-        prev.type === 'cab_booked' ? { ...prev, booking: { ...prev.booking, status: 'cancelled' } } : prev
+    (bookingId: string) => {
+      requestSecurityAuthorization(
+        'Authorize cancelling your simulated cab booking.',
+        async (token) => {
+          setPhase('processing');
+          try {
+            await apiClient.cancelCabBooking(bookingId, token);
+            setWorkflow((prev) =>
+              prev.type === 'cab_booked' ? { ...prev, booking: { ...prev.booking, status: 'cancelled' } } : prev
+            );
+            speechService.playEarcon('success', settings.audioEarcons);
+            const msg = 'Your simulated cab booking has been cancelled.';
+            appendTurn({ role: 'assistant', text: msg, intent: 'cancel_action' });
+            speakResponse(msg, undefined, true);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Unable to cancel cab booking.';
+            if (/401|authorization|pin/i.test(msg)) {
+              clearAuthSession();
+            }
+            appendTurn({ role: 'system', text: msg });
+            speakResponse(msg, undefined, true);
+          }
+        }
       );
-      const msg = 'Your simulated cab booking has been cancelled.';
-      appendTurn({ role: 'assistant', text: msg, intent: 'cancel_action' });
-      speakResponse(msg, undefined, true);
     },
-    [appendTurn, speakResponse]
+    [appendTurn, clearAuthSession, requestSecurityAuthorization, settings.audioEarcons, speakResponse]
   );
 
   const handleConfirmMedicineOrder = useCallback(
@@ -638,7 +671,7 @@ export default function App() {
           setPhase('processing');
           try {
             const order = await apiClient.orderMedicine(
-              { medicineId, quantity: 1, explicitConfirmed: true, requirePin: settings.securityPinRequired },
+              { medicineId, quantity: 1, explicitConfirmed: true },
               token
             );
             setWorkflow({ type: 'medicine_ordered', order });
@@ -648,32 +681,43 @@ export default function App() {
             speakResponse(msg, undefined, true);
           } catch (err) {
             const msg = err instanceof Error ? err.message : 'Medicine order failed.';
+            if (/401|authorization|pin/i.test(msg)) {
+              clearAuthSession();
+            }
             appendTurn({ role: 'system', text: msg });
             speakResponse(msg, undefined, true);
           }
         }
       );
     },
-    [appendTurn, requestSecurityAuthorization, settings.audioEarcons, settings.securityPinRequired, speakResponse]
+    [appendTurn, clearAuthSession, requestSecurityAuthorization, settings.audioEarcons, speakResponse]
   );
 
   const handleConfirmAppointment = useCallback(
-    async (slotId: string) => {
-      setPhase('processing');
-      try {
-        const appt = await apiClient.bookAppointment(slotId);
-        setWorkflow({ type: 'appointment_booked', appointment: appt });
-        speechService.playEarcon('success', settings.audioEarcons);
-        const msg = `Simulated appointment confirmed with ${appt.slot.doctorName} for ${appt.slot.timeLabel} at ${appt.slot.clinic}.`;
-        appendTurn({ role: 'assistant', text: msg, intent: 'doctor_appointment' });
-        speakResponse(msg, undefined, true);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Could not book sample appointment.';
-        appendTurn({ role: 'system', text: msg });
-        speakResponse(msg, undefined, true);
-      }
+    (slotId: string) => {
+      requestSecurityAuthorization(
+        'Authorize booking your simulated doctor appointment slot.',
+        async (token) => {
+          setPhase('processing');
+          try {
+            const appt = await apiClient.bookAppointment(slotId, token);
+            setWorkflow({ type: 'appointment_booked', appointment: appt });
+            speechService.playEarcon('success', settings.audioEarcons);
+            const msg = `Simulated appointment confirmed with ${appt.slot.doctorName} for ${appt.slot.timeLabel} at ${appt.slot.clinic}.`;
+            appendTurn({ role: 'assistant', text: msg, intent: 'doctor_appointment' });
+            speakResponse(msg, undefined, true);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Could not book sample appointment.';
+            if (/401|authorization|pin/i.test(msg)) {
+              clearAuthSession();
+            }
+            appendTurn({ role: 'system', text: msg });
+            speakResponse(msg, undefined, true);
+          }
+        }
+      );
     },
-    [appendTurn, settings.audioEarcons, speakResponse]
+    [appendTurn, clearAuthSession, requestSecurityAuthorization, settings.audioEarcons, speakResponse]
   );
 
   const handleConfirmPayBill = useCallback(
@@ -683,7 +727,7 @@ export default function App() {
         async (token) => {
           setPhase('processing');
           try {
-            const updated = await apiClient.payElectricityBill(settings.securityPinRequired, token);
+            const updated = await apiClient.payElectricityBill(token);
             setWorkflow({ type: 'electricity_bill', bill: updated });
             speechService.playEarcon('success', settings.audioEarcons);
             const msg = `Simulated electricity bill payment of ${updated.amountDueInr} rupees succeeded. Receipt number ${updated.receiptId}.`;
@@ -691,13 +735,16 @@ export default function App() {
             speakResponse(msg, undefined, true);
           } catch (err) {
             const msg = err instanceof Error ? err.message : 'Simulated payment failed.';
+            if (/401|authorization|pin/i.test(msg)) {
+              clearAuthSession();
+            }
             appendTurn({ role: 'system', text: msg });
             speakResponse(msg, undefined, true);
           }
         }
       );
     },
-    [appendTurn, requestSecurityAuthorization, settings.audioEarcons, settings.securityPinRequired, speakResponse]
+    [appendTurn, clearAuthSession, requestSecurityAuthorization, settings.audioEarcons, speakResponse]
   );
 
   const handleCommand = useCallback(
@@ -795,7 +842,7 @@ export default function App() {
           } else if (action === 'eyes_free_off') {
             setSettings((prev) => ({ ...prev, screenlessMode: false }));
           } else if (action === 'lock_session') {
-            setAuthToken(null);
+            handleLockSession(false);
           }
           appendTurn({ role: 'assistant', text: confirmMsg, intent: 'update_setting', aiSource: 'built_in_nlu' });
           speakResponse(confirmMsg, nlu.detectedLanguage, true);
@@ -808,7 +855,7 @@ export default function App() {
             return;
           }
           if (workflow.type === 'cab_booked' && workflow.booking.status !== 'cancelled') {
-            void handleCancelCabBooking(workflow.booking.bookingId);
+            handleCancelCabBooking(workflow.booking.bookingId);
             return;
           }
           setWorkflow({ type: 'none' });
@@ -869,7 +916,7 @@ export default function App() {
               );
               if (found) chosenSlot = found.id;
             }
-            void handleConfirmAppointment(chosenSlot);
+            handleConfirmAppointment(chosenSlot);
             return;
           }
           if (workflow.type === 'electricity_bill' && workflow.bill.status === 'unpaid') {
@@ -1034,6 +1081,7 @@ export default function App() {
       handleCancelCabBooking,
       handleDeclineLocation,
       handleGrantBrowserLocation,
+      handleLockSession,
       handleRepeatLast,
       handleRequestCabOtp,
       handleSpokenPinUtterance,
@@ -1180,6 +1228,8 @@ export default function App() {
                   hasPendingWorkflow={workflow.type !== 'none'}
                   aiNotice={aiNotice}
                   speechSupport={speechSupport}
+                  isAuthorizedSession={isAuthorizedSession}
+                  onLockSession={() => handleLockSession(true)}
                 />
               </div>
 
@@ -1194,7 +1244,7 @@ export default function App() {
                   }
                   onConfirmCabBooking={() => handleConfirmCabBooking()}
                   onRequestCabOtp={handleRequestCabOtp}
-                  onCancelCabBooking={(id) => void handleCancelCabBooking(id)}
+                  onCancelCabBooking={(id) => handleCancelCabBooking(id)}
                   onSelectMedicine={(id) =>
                     setWorkflow((prev) => (prev.type === 'medicine_catalog' ? { ...prev, selectedId: id } : prev))
                   }
@@ -1202,7 +1252,7 @@ export default function App() {
                   onSelectDoctorSlot={(slotId) =>
                     setWorkflow((prev) => (prev.type === 'doctor_slots' ? { ...prev, selectedSlotId: slotId } : prev))
                   }
-                  onConfirmAppointment={(slotId) => void handleConfirmAppointment(slotId)}
+                  onConfirmAppointment={(slotId) => handleConfirmAppointment(slotId)}
                   onConfirmPayBill={() => handleConfirmPayBill()}
                   onSpeakText={(txt) => speakResponse(txt, undefined, true)}
                   onChooseClarificationOption={(cmd) => void handleCommand(cmd)}
@@ -1230,11 +1280,8 @@ export default function App() {
               onUpdateSettings={setSettings}
               selectedLanguage={selectedLanguage}
               onChangeLanguage={setSelectedLanguage}
-              isAuthorizedSession={Boolean(authToken)}
-              onLockSession={() => {
-                setAuthToken(null);
-                speakResponse('Security session locked.', undefined, false);
-              }}
+              isAuthorizedSession={isAuthorizedSession}
+              onLockSession={() => handleLockSession(true)}
             />
           )}
 
@@ -1255,7 +1302,6 @@ export default function App() {
         interimPinSpeech={interimTranscript}
         onStartVoicePinListen={() => void startActiveListening()}
         onVerifyPin={handleVerifyPin}
-        onVerifyBiometricDemo={handleVerifyBiometricDemo}
         onCancel={() => {
           setPinModalOpen(false);
           pendingSensitiveActionRef.current = null;

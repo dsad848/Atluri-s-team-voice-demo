@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import { Fingerprint, Lock, Mic, ShieldCheck, X } from 'lucide-react';
-import { BRAND_CONFIG } from '../config/branding';
 
 interface SecurityPinModalProps {
   isOpen: boolean;
@@ -9,7 +8,6 @@ interface SecurityPinModalProps {
   interimPinSpeech: string;
   onStartVoicePinListen: () => void;
   onVerifyPin: (pin: string) => Promise<void>;
-  onVerifyBiometricDemo: () => Promise<void>;
   onCancel: () => void;
   errorMessage: string | null;
   isVerifying: boolean;
@@ -22,7 +20,6 @@ export function SecurityPinModal({
   interimPinSpeech,
   onStartVoicePinListen,
   onVerifyPin,
-  onVerifyBiometricDemo,
   onCancel,
   errorMessage,
   isVerifying,
@@ -109,14 +106,13 @@ export function SecurityPinModal({
         </div>
 
         <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300">
-          Demo PIN: <span className="font-mono-tabular font-bold">{BRAND_CONFIG.demoSecurityPinHint}</span>. You can
-          speak the digits aloud, say &ldquo;Demo Biometric&rdquo;, or type below.
+          Speak your 4-to-6-digit security PIN aloud or type it below. Biometric hardware authentication is not active in this web prototype.
         </div>
 
         <form onSubmit={handleSubmit} className="mt-4 space-y-4">
           <div>
             <label htmlFor="security-pin-input" className="block text-sm font-semibold text-slate-900 dark:text-slate-100">
-              4-Digit Demo Security PIN
+              Security PIN (4–6 Digits)
             </label>
             <input
               ref={inputRef}
@@ -127,7 +123,7 @@ export function SecurityPinModal({
               maxLength={6}
               value={pin}
               onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
-              placeholder="Speak or type 1234"
+              placeholder="Speak or enter PIN"
               className="font-mono-tabular mt-1.5 min-h-[48px] w-full rounded-xl border border-slate-300 bg-white px-4 text-lg tracking-widest text-slate-950 focus:border-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
               autoComplete="off"
             />
@@ -154,12 +150,12 @@ export function SecurityPinModal({
 
             <button
               type="button"
-              disabled={isVerifying}
-              onClick={() => void onVerifyBiometricDemo()}
-              className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-900 transition-colors hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:hover:bg-slate-700"
+              disabled
+              title="Biometric authentication is unavailable in this browser demonstration"
+              className="inline-flex min-h-[48px] flex-1 cursor-not-allowed items-center justify-center gap-2 rounded-xl border border-slate-300 bg-slate-100 px-4 py-2.5 text-xs font-semibold text-slate-500 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-400"
             >
               <Fingerprint className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>Demo Biometric</span>
+              <span>Biometric (Unavailable · Demo Only)</span>
             </button>
           </div>
         </form>
