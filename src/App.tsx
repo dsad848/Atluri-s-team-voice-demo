@@ -63,15 +63,29 @@ export default function App() {
 
   const manualStopRef = useRef<boolean>(false);
   const pinModalOpenRef = useRef<boolean>(false);
+  const phaseRef = useRef<AssistantPhase>('idle');
+  const wakeNeedsGestureRef = useRef<boolean>(false);
+  const pinNoSpeechRetriesRef = useRef<number>(0);
   const welcomedRef = useRef<boolean>(false);
   const startActiveListeningRef = useRef<() => void>(() => {});
   const startWakeStandbyRef = useRef<() => void>(() => {});
-  const handleCommandRef = useRef<(utterance: string) => Promise<void>>(async () => {});
-  const handleSpokenPinRef = useRef<(utterance: string) => Promise<void>>(async () => {});
+  const handleCommandRef = useRef<(utterance: string, alternatives?: string[]) => Promise<void>>(async () => {});
+  const handleSpokenPinRef = useRef<(utterance: string, alternatives?: string[]) => Promise<void>>(async () => {});
 
   useEffect(() => {
     pinModalOpenRef.current = pinModalOpen;
+    if (pinModalOpen) {
+      pinNoSpeechRetriesRef.current = 0;
+    }
   }, [pinModalOpen]);
+
+  useEffect(() => {
+    phaseRef.current = phase;
+  }, [phase]);
+
+  useEffect(() => {
+    wakeNeedsGestureRef.current = wakeNeedsGesture;
+  }, [wakeNeedsGesture]);
 
   // Sync high-contrast dark class on <html>
   useEffect(() => {
@@ -146,20 +160,23 @@ export default function App() {
         setPhase('idle');
         return;
       }
-      if ((shouldListenNext && settings.autoListenAfterReply && speechSupport.sttSupported) || pinModalOpenRef.current) {
+      if (
+        speechSupport.sttSupported &&
+        (pinModalOpenRef.current || (shouldListenNext && settings.autoListenAfterReply))
+      ) {
         setTimeout(() => {
           if (!manualStopRef.current) {
             startActiveListeningRef.current();
           }
-        }, 250);
+        }, 180);
         return;
       }
       if (settings.wakeWordEnabled && speechSupport.sttSupported) {
         setTimeout(() => {
-          if (!manualStopRef.current) {
+          if (!manualStopRef.current && !pinModalOpenRef.current) {
             startWakeStandbyRef.current();
           }
-        }, 250);
+        }, 200);
         return;
       }
       setPhase('idle');
@@ -279,24 +296,38 @@ export default function App() {
     setInterimTranscript('');
     setPhase('listening');
 
+    const isForPin = pinModalOpenRef.current;
     const started = speechService.startListening({
       language: selectedLanguage,
       wakePhrase: settings.wakeWordPhrase,
+      silenceMsAfterFinal: isForPin ? 1650 : 1200,
+      silenceMsAfterInterim: isForPin ? 2800 : 2350,
       onInterim: (text) => setInterimTranscript(text),
-      onFinal: (finalText) => {
+      onFinal: (finalText, alternatives) => {
+        pinNoSpeechRetriesRef.current = 0;
         setInterimTranscript('');
         if (pinModalOpenRef.current) {
-          void handleSpokenPinRef.current(finalText);
+          void handleSpokenPinRef.current(finalText, alternatives);
         } else {
-          void handleCommandRef.current(finalText);
+          void handleCommandRef.current(finalText, alternatives);
         }
       },
       onError: (friendlyError) => {
-        speechService.playEarcon('error', settings.audioEarcons);
         setInterimTranscript('');
         if (/no speech detected/i.test(friendlyError)) {
           if (pinModalOpenRef.current) {
-            speakResponse('I did not hear your PIN. Please say your 4-digit PIN clearly, or say cancel.', undefined, true);
+            if (pinNoSpeechRetriesRef.current < 2) {
+              pinNoSpeechRetriesRef.current += 1;
+              setTimeout(() => {
+                if (!manualStopRef.current && pinModalOpenRef.current) {
+                  startActiveListeningRef.current();
+                }
+              }, 180);
+              return;
+            }
+            speechService.playEarcon('error', settings.audioEarcons);
+            setPhase('idle');
+            setPinError('No PIN speech detected yet. Tap Speak PIN to listen again, type your PIN, or say Cancel.');
             return;
           }
           if (settings.wakeWordEnabled) {
@@ -304,15 +335,24 @@ export default function App() {
             return;
           }
         }
+        speechService.playEarcon('error', settings.audioEarcons);
         setPhase('idle');
-        appendTurn({ role: 'system', text: friendlyError });
-        speakResponse(friendlyError, undefined, false);
+        if (pinModalOpenRef.current) {
+          setPinError(friendlyError);
+        } else {
+          appendTurn({ role: 'system', text: friendlyError });
+          speakResponse(friendlyError, undefined, false);
+        }
       },
       onEnd: () => {
         setPhase((prev) => {
           if (prev !== 'listening') return prev;
           if (!manualStopRef.current && settings.wakeWordEnabled && !pinModalOpenRef.current) {
-            setTimeout(() => void startWakeStandbyRef.current(), 250);
+            setTimeout(() => {
+              if (!manualStopRef.current && !pinModalOpenRef.current && phaseRef.current === 'standby_wake') {
+                void startWakeStandbyRef.current();
+              }
+            }, 220);
             return 'standby_wake';
           }
           return 'idle';
@@ -342,13 +382,20 @@ export default function App() {
     };
   }, [startActiveListening, startWakeStandby]);
 
-  // Auto-start wake word standby on initial load (and retry on first user click if browser blocks autoplay mic)
+  // Auto-start wake word standby ONLY when wakeWordEnabled/sttSupported turns on while idle (never on phase changes!)
   useEffect(() => {
     if (!settings.wakeWordEnabled || !speechSupport.sttSupported) return;
-    void startWakeStandby();
+    if (phaseRef.current === 'idle' && !pinModalOpenRef.current) {
+      void startWakeStandbyRef.current();
+    }
 
     const unlockOnGesture = () => {
-      if (wakeNeedsGesture && settings.wakeWordEnabled && phase === 'idle') {
+      if (
+        wakeNeedsGestureRef.current &&
+        settings.wakeWordEnabled &&
+        phaseRef.current === 'idle' &&
+        !pinModalOpenRef.current
+      ) {
         void startWakeStandbyRef.current();
       }
     };
@@ -356,7 +403,7 @@ export default function App() {
     return () => {
       window.removeEventListener('pointerdown', unlockOnGesture);
     };
-  }, [settings.wakeWordEnabled, speechSupport.sttSupported, wakeNeedsGesture, phase, startWakeStandby]);
+  }, [settings.wakeWordEnabled, speechSupport.sttSupported]);
 
   const handleToggleWakeWord = useCallback(() => {
     const nextEnabled = !settings.wakeWordEnabled;
@@ -444,8 +491,8 @@ export default function App() {
   );
 
   const handleSpokenPinUtterance = useCallback(
-    async (utterance: string) => {
-      const parsed = parseSpokenPinCommand(utterance);
+    async (utterance: string, alternatives?: string[]) => {
+      const parsed = parseSpokenPinCommand(utterance, alternatives);
       if (parsed.type === 'cancel') {
         setPinModalOpen(false);
         pendingSensitiveActionRef.current = null;
@@ -748,12 +795,12 @@ export default function App() {
   );
 
   const handleCommand = useCallback(
-    async (utterance: string) => {
+    async (utterance: string, alternatives?: string[]) => {
       const clean = utterance.trim();
       if (!clean) return;
 
       if (pinModalOpenRef.current) {
-        await handleSpokenPinUtterance(clean);
+        await handleSpokenPinUtterance(clean, alternatives);
         return;
       }
 
@@ -764,6 +811,7 @@ export default function App() {
       try {
         const nlu = await apiClient.understandCommand({
           utterance: clean,
+          alternatives,
           language: selectedLanguage,
           locationGranted,
           hasActiveCabBooking: workflow.type === 'cab_booked' && workflow.booking.status !== 'cancelled',
@@ -1300,7 +1348,11 @@ export default function App() {
         actionDescription={pinActionLabel}
         isListeningForPin={phase === 'listening'}
         interimPinSpeech={interimTranscript}
-        onStartVoicePinListen={() => void startActiveListening()}
+        onStartVoicePinListen={() => {
+          pinNoSpeechRetriesRef.current = 0;
+          setPinError(null);
+          void startActiveListening();
+        }}
         onVerifyPin={handleVerifyPin}
         onCancel={() => {
           setPinModalOpen(false);

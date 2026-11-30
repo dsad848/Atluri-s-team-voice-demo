@@ -81,21 +81,25 @@ export function SecurityPinModal({
 
         {/* Live Voice PIN Status Banner */}
         <div className="mt-3 rounded-xl border border-blue-200 bg-blue-50 p-3.5 text-xs text-blue-950 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-100">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2" role="status" aria-live="polite">
             <div className="flex items-center gap-2 font-bold">
-              <Mic className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <Mic className={`h-4 w-4 shrink-0 ${isListeningForPin ? 'animate-pulse text-red-600 dark:text-red-400' : ''}`} aria-hidden="true" />
               <span>
                 {isListeningForPin
-                  ? 'Listening for your spoken 4-digit PIN...'
-                  : 'Speak your 4-digit PIN (e.g. "one two three four") or say "Cancel"'}
+                  ? 'Listening now — say your 4–6 digit PIN (e.g. "one two three four")'
+                  : 'Tap Speak PIN and say your 4–6 digits, or say "Cancel"'}
               </span>
             </div>
             <button
               type="button"
               onClick={onStartVoicePinListen}
-              className="min-h-[34px] rounded-lg bg-blue-700 px-3 text-xs font-bold text-white hover:bg-blue-800 shrink-0"
+              className={`min-h-[34px] rounded-lg px-3 text-xs font-bold text-white shrink-0 ${
+                isListeningForPin
+                  ? 'bg-red-700 hover:bg-red-800'
+                  : 'bg-blue-700 hover:bg-blue-800'
+              }`}
             >
-              {isListeningForPin ? 'Listening' : 'Speak PIN'}
+              {isListeningForPin ? 'Listening...' : 'Speak PIN'}
             </button>
           </div>
           {interimPinSpeech && (

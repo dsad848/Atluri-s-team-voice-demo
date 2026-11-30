@@ -194,6 +194,12 @@ async function startServer() {
 
     const sanitizedRequest: NluRequest = {
       utterance: body.utterance.trim().slice(0, 500),
+      alternatives: Array.isArray(body.alternatives)
+        ? body.alternatives
+            .filter((a): a is string => typeof a === 'string' && a.trim().length > 0)
+            .slice(0, 3)
+            .map((a) => a.trim().slice(0, 500))
+        : undefined,
       language: body.language === 'te-IN' || body.language === 'mixed' ? body.language : 'en-IN',
       locationGranted: Boolean(body.locationGranted),
       hasActiveCabBooking: Boolean(body.hasActiveCabBooking),

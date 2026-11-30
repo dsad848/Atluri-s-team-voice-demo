@@ -4,17 +4,29 @@ function containsTelugu(text: string): boolean {
   return /[\u0C00-\u0C7F]/.test(text);
 }
 
-function normalizeForNlu(raw: string): string {
+function stripWakePrefix(raw: string): string {
   return raw
+    .replace(
+      /^\s*(?:hey\s+|hi\s+|ok\s+|okay\s+)?(?:sardhan|sardaan|sardan|saradhan|sardhar|sardhanam|sardhana|సర్ధన్|సర్దాన్|సార్ధన్)[\s,.:;!?-]*/i,
+      ''
+    )
+    .trim();
+}
+
+function normalizeForNlu(raw: string): string {
+  const cleaned = stripWakePrefix(raw) || raw;
+  return cleaned
     .toLowerCase()
-    .replace(/vijay\s*vada|vijaywada|vijayawadaa|vizayawada/gi, 'vijayawada')
-    .replace(/relway|rail\s*way|ralway/gi, 'railway')
+    .replace(/vijay\s*vada|vijaywada|vijayawadaa|vizayawada|vijay\s*wada/gi, 'vijayawada')
+    .replace(/relway|rail\s*way|ralway|railway\s*stasion/gi, 'railway')
     .replace(/stasion|staytion|steshan/gi, 'station')
-    .replace(/karant|current\s*billu|karent/gi, 'electricity')
+    .replace(/karant|karent|currant\s*bill|current\s*billu|electric\s*bill|light\s*bill|eb\s*bill/gi, 'electricity bill')
     .replace(/bijli/gi, 'electricity')
-    .replace(/o\s+t\s+p|oh\s+t\s+p|oh\s+tee\s+pee|odp|otb/gi, 'otp')
+    .replace(/o\.?\s*t\.?\s*p\.?|oh\s+t\s+p|oh\s+tee\s+pee|odp|otb/gi, 'otp')
+    .replace(/para\s*cetamol|parasite\s*mall|paracetmol/gi, 'paracetamol')
+    .replace(/crosin/gi, 'crocin')
     .replace(/mandulu|mandhu/gi, 'medicine')
-    .replace(/kabu|cabu|cabs/gi, 'cab')
+    .replace(/kabu|cabu|cabs|\bcap\b/gi, 'cab')
     .replace(/[.,!?'"`~;:()]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -24,53 +36,70 @@ function detectLanguage(raw: string, selected: LanguageCode): LanguageCode {
   if (containsTelugu(raw)) {
     return /[a-zA-Z]{3,}/.test(raw) ? 'mixed' : 'te-IN';
   }
-  const hasTenglish = /\b(cheyi|chey|kattu|chudu|chadu|kavala|kavali|avunu|sare|vaddu|naku|naa)\b/i.test(raw);
+  const hasTenglish = /\b(cheyi|chey|cheyyi|kattu|chudu|chadu|chadavandi|kavala|kavali|avunu|sare|vaddu|naku|naa|vellali|entha|ekkada)\b/i.test(
+    raw
+  );
   if (hasTenglish) return 'mixed';
   return selected === 'te-IN' ? 'te-IN' : 'en-IN';
 }
 
 function extractCabCategory(norm: string): 'auto' | 'mini' | 'sedan' | undefined {
-  if (/\b(auto|rikshaw|rickshaw|ఆటో)\b/i.test(norm)) return 'auto';
-  if (/\b(sedan|prime|car|సెడాన్)\b/i.test(norm)) return 'sedan';
-  if (/\b(mini|comfort|hatchback|మినీ)\b/i.test(norm)) return 'mini';
+  if (/\b(auto|rikshaw|rickshaw)\b|ఆటో/i.test(norm)) return 'auto';
+  if (/\b(sedan|prime|car)\b|సెడాన్/i.test(norm)) return 'sedan';
+  if (/\b(mini|comfort|hatchback)\b|మినీ/i.test(norm)) return 'mini';
   return undefined;
 }
 
 function extractOptionIndex(norm: string): number | undefined {
-  if (/\b(1|one|first|1st|option 1|item 1|slot 1|మొదటి|ఒకటి)\b/i.test(norm)) return 1;
-  if (/\b(2|two|second|2nd|option 2|item 2|slot 2|రెండవ|రెండు)\b/i.test(norm)) return 2;
-  if (/\b(3|three|third|3rd|option 3|item 3|slot 3|మూడవ|మూడు)\b/i.test(norm)) return 3;
+  if (/\b(1|one|first|1st|option 1|item 1|slot 1)\b|మొదటి|ఒకటి/i.test(norm)) return 1;
+  if (/\b(2|two|second|2nd|option 2|item 2|slot 2)\b|రెండవ|రెండు/i.test(norm)) return 2;
+  if (/\b(3|three|third|3rd|option 3|item 3|slot 3)\b|మూడవ|మూడు/i.test(norm)) return 3;
   return undefined;
 }
 
 function extractDestination(raw: string, norm: string): string | undefined {
-  if (/\b(vijayawada\s+railway\s+station|railway\s+station|train\s+station|రైల్వే\s*స్టేషన్)\b/i.test(norm)) {
+  if (/\b(vijayawada\s+railway\s+station|railway\s+station|train\s+station)\b|రైల్వే\s*స్టేషన్/i.test(norm)) {
     return 'Vijayawada Railway Station';
   }
-  if (/\b(airport|gannavaram|విమానాశ్రయం)\b/i.test(norm)) {
+  if (/\b(airport|gannavaram)\b|విమానాశ్రయం/i.test(norm)) {
     return 'Vijayawada Airport (Gannavaram)';
   }
-  if (/\b(bus\s+stand|bus\s+station|pandit\s+nehru|pnbs|బస్టాండ్)\b/i.test(norm)) {
+  if (/\b(bus\s+stand|bus\s+station|pandit\s+nehru|pundit\s+nehru|pnbs)\b|బస్టాండ్/i.test(norm)) {
     return 'Pandit Nehru Bus Station';
   }
-  if (/\b(benz\s+circle|బెంజ్\s*సర్కిల్)\b/i.test(norm)) {
+  if (/\b(benz\s+circle)\b|బెంజ్\s*సర్కిల్/i.test(norm)) {
     return 'Benz Circle, Vijayawada';
   }
-  if (/\b(kanaka\s+durga|temple|గుడి)\b/i.test(norm)) {
+  if (/\b(kanaka\s+durga|temple)\b|గుడి/i.test(norm)) {
     return 'Kanaka Durga Temple, Vijayawada';
   }
+  if (/\b(auto\s*nagar|besant\s*road|governorpet|gunadala|patamata|eluru\s*road|mg\s*road|aiims\s*mangalagiri|mangalagiri|guntur|hyderabad)\b/i.test(norm)) {
+    const match = norm.match(/\b(auto\s*nagar|besant\s*road|governorpet|gunadala|patamata|eluru\s*road|mg\s*road|aiims\s*mangalagiri|mangalagiri|guntur|hyderabad)\b/i);
+    if (match?.[1]) {
+      return match[1].replace(/\b\w/g, (ch) => ch.toUpperCase());
+    }
+  }
 
-  const toMatch = raw.match(/\b(?:to|for|towards|at)\s+([a-zA-Z0-9\s,]{3,50})/i);
+  const cleanRaw = stripWakePrefix(raw) || raw;
+  const toMatch = cleanRaw.match(/\b(?:to|for|towards|at|reach|drop\s+me\s+(?:at|to))\s+([a-zA-Z0-9\s,]{3,50})/i);
   if (toMatch?.[1]) {
     const candidate = toMatch[1]
-      .replace(/\b(please|now|today|quickly|by\s+auto|by\s+mini|by\s+sedan)\b/gi, '')
+      .replace(/\b(please|now|today|quickly|right\s+now|by\s+auto|by\s+mini|by\s+sedan|cheyi|chey|kavali|book)\b/gi, '')
       .trim();
+    if (candidate.length >= 3 && !/^(a|an|the|my|me|cab|taxi|ride|auto)$/i.test(candidate)) {
+      return candidate.replace(/\b\w/g, (ch) => ch.toUpperCase());
+    }
+  }
+
+  const tenglishToMatch = norm.match(/\b([a-z0-9\s]{3,40})\s+(?:ki|ku|varaku)\s+(?:cab|taxi|auto|ride|vellali|book)/i);
+  if (tenglishToMatch?.[1]) {
+    const candidate = tenglishToMatch[1].replace(/\b(naku|naa|book|a|to)\b/gi, '').trim();
     if (candidate.length >= 3) {
       return candidate.replace(/\b\w/g, (ch) => ch.toUpperCase());
     }
   }
 
-  const teluguToMatch = raw.match(/([\u0C00-\u0C7F\s]{3,40})(?:కు|కి|వెళ్ళాలి|వెళ్లాలి)/);
+  const teluguToMatch = cleanRaw.match(/([\u0C00-\u0C7F\s]{3,40})(?:కు|కి|వరకు|వెళ్ళాలి|వెళ్లాలి)/);
   if (teluguToMatch?.[1]) {
     const cleaned = teluguToMatch[1].trim();
     if (cleaned.includes('విజయవాడ')) return 'Vijayawada Railway Station';
@@ -93,7 +122,7 @@ function extractMedicineName(norm: string): string | undefined {
 function extractSpecialty(norm: string): string | undefined {
   if (/eye|vision|ophthalm|కంటి/.test(norm)) return 'Ophthalmology';
   if (/heart|cardio|chest|గుండె/.test(norm)) return 'Cardiology';
-  if (/general|physician|fever|doctor|డాక్టర్/.test(norm)) return 'General Medicine';
+  if (/general|physician|fever|doctor|checkup|consultation|డాక్టర్/.test(norm)) return 'General Medicine';
   return undefined;
 }
 
@@ -107,16 +136,16 @@ function extractAppName(raw: string, norm: string): string {
   return match?.[1]?.trim() || 'Phone';
 }
 
-export function understandLocally(payload: NluRequest): NluResponse {
-  const raw = payload.utterance.trim();
+function classifySingleUtterance(rawInput: string, payload: NluRequest): NluResponse {
+  const raw = stripWakePrefix(rawInput) || rawInput.trim();
   const norm = normalizeForNlu(raw);
   const detectedLanguage = detectLanguage(raw, payload.language);
   const pending = payload.pendingWorkflow ?? null;
 
   const isAffirmative =
-    /\b(yes|yeah|yep|ok|okay|sure|confirm|proceed|allow|accept|agree|go ahead|book it|book now|order it|pay it|pay now|pay bill|use sample)\b/i.test(
+    /\b(yes|yeah|yep|ok|okay|sure|confirm|proceed|allow|accept|agree|go ahead|book it|book now|order it|pay it|pay now|pay bill|use sample|first one|second one|third one)\b/i.test(
       norm
-    ) || /అవును|సరే|ఓకే|కన్ఫర్మ్|బుక్\s*చేయి|కట్టు/.test(norm);
+    ) || /అవును|సరే|ఓకే|కన్ఫర్మ్|బుక్\s*చె?య్యి|కట్టు|చెల్లించు|ఆర్డర్\s*చేయి/.test(norm);
 
   const isNegative =
     /^(no|nope|no way|no please|not now|వద్దు|రద్దు|ఆపు)$/i.test(norm) ||
@@ -389,14 +418,19 @@ export function understandLocally(payload: NluRequest): NluResponse {
     };
   }
 
-  // 6. Pending workflow voice confirmations & multi-option selection
-  if (pending) {
+  // 6. Pending workflow voice confirmations & multi-option selection (only when not switching to a new destination or unrelated service)
+  const mentionsUnrelatedService =
+    /\b(electricity|power\s*bill|medicine|tablet|doctor|appointment|notification|alerts|otp)\b|కరెంటు|మందులు|డాక్టర్|నోటిఫికేషన్లు|ఓటీపీ/.test(
+      norm
+    );
+  const mentionsExplicitNewDest = Boolean(extractDestination(raw, norm));
+  if (pending && !mentionsUnrelatedService) {
     const cabCat = extractCabCategory(norm);
     const optIdx = extractOptionIndex(norm);
     const medChoice = extractMedicineName(norm);
     const specChoice = extractSpecialty(norm);
 
-    if (pending === 'cab_location_prompt' && isAffirmative) {
+    if (pending === 'cab_location_prompt' && isAffirmative && !mentionsExplicitNewDest) {
       return {
         intent: 'confirm_action',
         confidence: 0.96,
@@ -412,7 +446,7 @@ export function understandLocally(payload: NluRequest): NluResponse {
         aiConfigured: true,
       };
     }
-    if (pending === 'cab_estimate' && (isAffirmative || cabCat || optIdx)) {
+    if (pending === 'cab_estimate' && (isAffirmative || cabCat || optIdx) && !mentionsExplicitNewDest) {
       const idxToCat = optIdx === 1 ? 'auto' : optIdx === 3 ? 'sedan' : optIdx === 2 ? 'mini' : undefined;
       return {
         intent: 'confirm_action',
@@ -480,7 +514,7 @@ export function understandLocally(payload: NluRequest): NluResponse {
   }
 
   // 7. Read Test OTP aloud
-  if (/\b(otp|ride\s*code|verification\s*code)\b|ఓటీపీ/.test(norm)) {
+  if (/\b(otp|ride\s*code|verification\s*code|ride\s*pin|cab\s*code|driver\s*code)\b|ఓటీపీ/.test(norm)) {
     return {
       intent: 'read_otp',
       confidence: 0.96,
@@ -541,8 +575,15 @@ export function understandLocally(payload: NluRequest): NluResponse {
     };
   }
 
-  // 10. Cab Booking
-  if (/\b(cab|taxi|ride|auto|uber|ola)\b|క్యాబ్|టాక్సీ|ఆటో/.test(norm)) {
+  // 10. Cab Booking & Natural Travel Requests
+  const isCabPhrase =
+    /\b(cab|taxi|ride|auto|uber|ola|car)\b|క్యాబ్|టాక్సీ|ఆటో|కారు/.test(norm) ||
+    ((/\b(take me to|drop me at|drop me to|go to|travel to)\b/.test(norm) || /వెళ్ళాలి|వెళ్లాలి/.test(norm)) &&
+      !/\b(doctor|hospital|clinic|physician|specialist|pharmacy|services|settings|architecture|assistant)\b/.test(
+        norm
+      ));
+
+  if (isCabPhrase) {
     const destination = extractDestination(raw, norm);
     const cabCategory = extractCabCategory(norm);
     if (!destination) {
@@ -584,7 +625,7 @@ export function understandLocally(payload: NluRequest): NluResponse {
   }
 
   // 11. Medicine Ordering
-  if (/\b(medicine|medicines|tablet|tablets|pharmacy|paracetamol|metformin|cetirizine|dolo|ors)\b|మందులు|టాబ్లెట్/.test(norm)) {
+  if (/\b(medicine|medicines|tablet|tablets|pharmacy|paracetamol|metformin|cetirizine|dolo|crocin|ors)\b|మందులు|టాబ్లెట్/.test(norm)) {
     const medicineName = extractMedicineName(norm);
     return {
       intent: 'medicine_order',
@@ -605,7 +646,7 @@ export function understandLocally(payload: NluRequest): NluResponse {
   }
 
   // 12. Doctor Appointment
-  if (/\b(doctor|appointment|clinic|hospital|physician|ophthalmologist|cardiologist)\b|డాక్టర్|అపాయింట్మెంట్/.test(norm)) {
+  if (/\b(doctor|appointment|clinic|hospital|physician|ophthalmologist|cardiologist|specialist|consultation|checkup)\b|డాక్టర్|అపాయింట్మెంట్/.test(norm)) {
     const specialty = extractSpecialty(norm);
     return {
       intent: 'doctor_appointment',
@@ -624,7 +665,7 @@ export function understandLocally(payload: NluRequest): NluResponse {
   }
 
   // 13. Read Notifications
-  if (/\b(notification|notifications|alerts|inbox)\b|నోటిఫికేషన్లు|సందేశాలు/.test(norm)) {
+  if (/\b(notification|notifications|alerts|inbox|read alerts|read messages|any messages)\b|నోటిఫికేషన్లు|సందేశాలు/.test(norm)) {
     return {
       intent: 'read_notifications',
       confidence: 0.94,
@@ -718,4 +759,23 @@ export function understandLocally(payload: NluRequest): NluResponse {
     aiSource: 'built_in_nlu',
     aiConfigured: true,
   };
+}
+
+export function understandLocally(payload: NluRequest): NluResponse {
+  const primary = classifySingleUtterance(payload.utterance, payload);
+  if (!primary.needsClarification || !payload.alternatives || payload.alternatives.length === 0) {
+    return primary;
+  }
+
+  for (const alt of payload.alternatives) {
+    if (!alt || alt.trim().toLowerCase() === payload.utterance.trim().toLowerCase()) {
+      continue;
+    }
+    const candidate = classifySingleUtterance(alt, payload);
+    if (!candidate.needsClarification && candidate.intent !== 'clarify' && candidate.confidence > primary.confidence) {
+      return candidate;
+    }
+  }
+
+  return primary;
 }

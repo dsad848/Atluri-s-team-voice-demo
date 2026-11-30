@@ -66,6 +66,21 @@ function normalizePhrase(input: string): string {
     .trim();
 }
 
+function extractAlternatives(result: SpeechRecognitionResultLike): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (let i = 0; i < result.length; i += 1) {
+    const t = result[i]?.transcript?.trim();
+    if (!t) continue;
+    const key = t.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(t);
+    }
+  }
+  return out;
+}
+
 function extractBestAlternative(result: SpeechRecognitionResultLike, wakePhrases: string[]): string {
   let bestText = result[0]?.transcript ?? '';
   let bestScore = -1;
@@ -127,6 +142,10 @@ export class VoiceSpeechService {
   private wakeRecognition: SpeechRecognitionInstanceLike | null = null;
   private wakeModeActive = false;
   private wakeRestartTimer: ReturnType<typeof setTimeout> | null = null;
+  private listenStartTimer: ReturnType<typeof setTimeout> | null = null;
+  private speakStartTimer: ReturnType<typeof setTimeout> | null = null;
+  private activeUtterance: SpeechSynthesisUtterance | null = null;
+  private micPermissionWarmedUp = false;
 
   private lastSpokenText = '';
   private lastSpokenLang: LanguageCode = 'en-IN';
@@ -162,11 +181,15 @@ export class VoiceSpeechService {
 
   /**
    * Requests microphone permission with far-field audio constraints (AGC, noise suppression,
-   * echo cancellation) and immediately releases the MediaStream track so SpeechRecognition
-   * can capture audio without exclusive hardware stream contention.
+   * echo cancellation) once per session and immediately releases the MediaStream track so
+   * SpeechRecognition can capture audio without repeated hardware stream contention.
    */
-  public async warmUpFarFieldMicPermission(): Promise<boolean> {
+  public async warmUpFarFieldMicPermission(force = false): Promise<boolean> {
+    if (this.micPermissionWarmedUp && !force) {
+      return true;
+    }
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      this.micPermissionWarmedUp = true;
       return true;
     }
     try {
@@ -181,8 +204,10 @@ export class VoiceSpeechService {
       for (const track of stream.getTracks()) {
         track.stop();
       }
+      this.micPermissionWarmedUp = true;
       return true;
     } catch {
+      this.micPermissionWarmedUp = false;
       return false;
     }
   }
@@ -265,6 +290,7 @@ export class VoiceSpeechService {
       return false;
     }
 
+    const hadActive = Boolean(this.wakeRecognition || this.recognition);
     this.stopWakeWordListener();
     this.stopListening();
     this.wakeModeActive = true;
@@ -291,7 +317,7 @@ export class VoiceSpeechService {
         };
 
         const fireWake = (cmd?: string) => {
-          if (triggeredInCycle || !this.wakeModeActive) return;
+          if (triggeredInCycle || !this.wakeModeActive || this.wakeRecognition !== rec) return;
           triggeredInCycle = true;
           clearWakeTimer();
           this.stopWakeWordListener();
@@ -299,11 +325,12 @@ export class VoiceSpeechService {
         };
 
         rec.onstart = () => {
+          if (this.wakeRecognition !== rec || !this.wakeModeActive) return;
           options.onStarted?.();
         };
 
         rec.onresult = (event: SpeechRecognitionEventLike) => {
-          if (triggeredInCycle || !this.wakeModeActive) return;
+          if (triggeredInCycle || !this.wakeModeActive || this.wakeRecognition !== rec) return;
 
           const wakeNorms = [normalizePhrase(options.wakePhrase), 'sardhan', 'sardaan', 'sardan'];
           let rollingText = '';
@@ -326,12 +353,10 @@ export class VoiceSpeechService {
           const match = matchWakeWord(cleanRolling, options.wakePhrase);
           if (match.matched) {
             pendingRemainder = match.remainderCommand;
-            // If they already finished speaking the command after the wake word, fire immediately
             if (anyFinal && pendingRemainder) {
               fireWake(pendingRemainder);
               return;
             }
-            // Otherwise give 850ms to capture any command spoken right after the wake word
             clearWakeTimer();
             wakeDebounceTimer = setTimeout(() => {
               fireWake(pendingRemainder);
@@ -340,8 +365,10 @@ export class VoiceSpeechService {
         };
 
         rec.onerror = (event: SpeechRecognitionErrorEventLike) => {
+          if (this.wakeRecognition !== rec) return;
           clearWakeTimer();
           if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+            this.micPermissionWarmedUp = false;
             this.wakeModeActive = false;
             this.wakeRecognition = null;
             options.onError(
@@ -352,6 +379,7 @@ export class VoiceSpeechService {
 
         rec.onend = () => {
           clearWakeTimer();
+          if (this.wakeRecognition !== rec) return;
           this.wakeRecognition = null;
           if (this.wakeModeActive && !triggeredInCycle) {
             this.wakeRestartTimer = setTimeout(() => launchCycle(), 250);
@@ -361,12 +389,16 @@ export class VoiceSpeechService {
         rec.start();
       } catch {
         if (this.wakeModeActive) {
-          this.wakeRestartTimer = setTimeout(() => launchCycle(), 600);
+          this.wakeRestartTimer = setTimeout(() => launchCycle(), 500);
         }
       }
     };
 
-    launchCycle();
+    if (hadActive) {
+      this.wakeRestartTimer = setTimeout(() => launchCycle(), 120);
+    } else {
+      launchCycle();
+    }
     return true;
   }
 
@@ -377,20 +409,23 @@ export class VoiceSpeechService {
       this.wakeRestartTimer = null;
     }
     if (this.wakeRecognition) {
+      const rec = this.wakeRecognition;
+      this.wakeRecognition = null;
       try {
-        this.wakeRecognition.abort();
+        rec.abort();
       } catch {
         // Ignore abort errors
       }
-      this.wakeRecognition = null;
     }
   }
 
   public startListening(options: {
     language: LanguageCode;
     wakePhrase?: string;
+    silenceMsAfterFinal?: number;
+    silenceMsAfterInterim?: number;
     onInterim: (transcript: string) => void;
-    onFinal: (transcript: string) => void;
+    onFinal: (transcript: string, alternatives: string[]) => void;
     onError: (friendlyMessage: string) => void;
     onEnd: () => void;
   }): boolean {
@@ -402,124 +437,172 @@ export class VoiceSpeechService {
       return false;
     }
 
+    const hadActive = Boolean(this.wakeRecognition || this.recognition);
     this.stopWakeWordListener();
     this.stopListening();
     this.stopSpeaking();
 
-    try {
-      const recognition = new Ctor();
-      this.recognition = recognition;
-      recognition.lang = options.language === 'te-IN' ? 'te-IN' : 'en-IN';
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.maxAlternatives = 3;
+    const silenceAfterFinal = options.silenceMsAfterFinal ?? 1200;
+    const silenceAfterInterim = options.silenceMsAfterInterim ?? 2350;
 
-      let settled = false;
-      let latestTranscript = '';
-      let silenceTimer: ReturnType<typeof setTimeout> | null = null;
+    const launchRecognition = () => {
+      try {
+        const recognition = new Ctor();
+        this.recognition = recognition;
+        recognition.lang = options.language === 'te-IN' ? 'te-IN' : 'en-IN';
+        recognition.continuous = true;
+        recognition.interimResults = true;
+        recognition.maxAlternatives = 3;
 
-      const clearSilenceTimer = () => {
-        if (silenceTimer) {
-          clearTimeout(silenceTimer);
-          silenceTimer = null;
-        }
-      };
+        let settled = false;
+        let latestTranscript = '';
+        let latestAlternatives: string[] = [];
+        let silenceTimer: ReturnType<typeof setTimeout> | null = null;
 
-      const finalizeUtterance = (text: string) => {
-        if (settled) return;
-        const clean = text.trim();
-        if (!clean) return;
-        settled = true;
-        clearSilenceTimer();
-        try {
-          recognition.stop();
-        } catch {
-          // ignore
-        }
-        options.onFinal(clean);
-      };
-
-      recognition.onresult = (event: SpeechRecognitionEventLike) => {
-        if (settled) return;
-        let combinedFinal = '';
-        let combinedInterim = '';
-        const wakeNorms = options.wakePhrase
-          ? [normalizePhrase(options.wakePhrase), 'sardhan', 'sardaan', 'sardan']
-          : ['sardhan', 'sardaan', 'sardan'];
-
-        for (let i = 0; i < event.results.length; i += 1) {
-          const result = event.results[i];
-          const best = extractBestAlternative(result, wakeNorms);
-          if (result.isFinal) {
-            combinedFinal += `${best} `;
-          } else {
-            combinedInterim += `${best} `;
+        const clearSilenceTimer = () => {
+          if (silenceTimer) {
+            clearTimeout(silenceTimer);
+            silenceTimer = null;
           }
-        }
+        };
 
-        const display = `${combinedFinal}${combinedInterim}`.trim();
-        if (display) {
-          latestTranscript = display;
-          options.onInterim(display);
-        }
-
-        clearSilenceTimer();
-        if (combinedFinal.trim()) {
-          silenceTimer = setTimeout(() => {
-            finalizeUtterance(latestTranscript);
-          }, 1050);
-        } else if (combinedInterim.trim()) {
-          silenceTimer = setTimeout(() => {
-            finalizeUtterance(latestTranscript);
-          }, 2200);
-        }
-      };
-
-      recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
-        if (settled) return;
-        clearSilenceTimer();
-        settled = true;
-        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-          options.onError(
-            'Microphone permission was denied. Please allow microphone access in browser settings or use the text input box.'
-          );
-        } else if (event.error === 'no-speech') {
-          options.onError('No speech detected from a distance. Tap the microphone or say the wake word again.');
-        } else if (event.error === 'language-not-supported') {
-          options.onError(
-            `Speech recognition for ${options.language} is not supported on this device. Switching to text input or English voice input is available.`
-          );
-        } else if (event.error !== 'aborted') {
-          options.onError(`Voice recognition stopped (${event.error}). You can try again or type your command.`);
-        }
-      };
-
-      recognition.onend = () => {
-        clearSilenceTimer();
-        this.recognition = null;
-        if (!settled && latestTranscript.trim()) {
+        const finalizeUtterance = (text: string, alts: string[]) => {
+          if (settled || this.recognition !== recognition) return;
+          const clean = text.trim();
+          if (!clean) return;
           settled = true;
-          options.onFinal(latestTranscript.trim());
-        }
-        options.onEnd();
-      };
+          clearSilenceTimer();
+          this.recognition = null;
+          try {
+            recognition.stop();
+          } catch {
+            // ignore
+          }
+          options.onFinal(clean, alts.length > 0 ? alts : [clean]);
+        };
 
-      recognition.start();
-      return true;
-    } catch {
-      options.onError('Could not start microphone listening. Please use the text input below.');
-      return false;
+        recognition.onresult = (event: SpeechRecognitionEventLike) => {
+          if (settled || this.recognition !== recognition) return;
+          let combinedFinal = '';
+          let combinedInterim = '';
+          const combinedAltBuckets: string[][] = [[], [], []];
+          const wakeNorms = options.wakePhrase
+            ? [normalizePhrase(options.wakePhrase), 'sardhan', 'sardaan', 'sardan']
+            : ['sardhan', 'sardaan', 'sardan'];
+
+          for (let i = 0; i < event.results.length; i += 1) {
+            const result = event.results[i];
+            const best = extractBestAlternative(result, wakeNorms);
+            if (result.isFinal) {
+              combinedFinal += `${best} `;
+            } else {
+              combinedInterim += `${best} `;
+            }
+
+            const resultAlts = extractAlternatives(result);
+            for (let k = 0; k < 3; k += 1) {
+              const chosen = resultAlts[k] ?? resultAlts[0] ?? best;
+              if (chosen) {
+                combinedAltBuckets[k].push(chosen);
+              }
+            }
+          }
+
+          const display = `${combinedFinal}${combinedInterim}`.trim();
+          const builtAlts = Array.from(
+            new Set(
+              combinedAltBuckets
+                .map((parts) => parts.join(' ').trim())
+                .filter(Boolean)
+            )
+          );
+
+          if (display) {
+            latestTranscript = display;
+            latestAlternatives = builtAlts.length > 0 ? builtAlts : [display];
+            options.onInterim(display);
+          }
+
+          clearSilenceTimer();
+          if (combinedFinal.trim()) {
+            silenceTimer = setTimeout(() => {
+              finalizeUtterance(latestTranscript, latestAlternatives);
+            }, silenceAfterFinal);
+          } else if (combinedInterim.trim()) {
+            silenceTimer = setTimeout(() => {
+              finalizeUtterance(latestTranscript, latestAlternatives);
+            }, silenceAfterInterim);
+          }
+        };
+
+        recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
+          if (settled || this.recognition !== recognition) return;
+          clearSilenceTimer();
+          settled = true;
+          this.recognition = null;
+          if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+            this.micPermissionWarmedUp = false;
+            options.onError(
+              'Microphone permission was denied. Please allow microphone access in browser settings or use the text input box.'
+            );
+          } else if (event.error === 'no-speech') {
+            options.onError('No speech detected from a distance. Tap the microphone or say the wake word again.');
+          } else if (event.error === 'language-not-supported') {
+            options.onError(
+              `Speech recognition for ${options.language} is not supported on this device. Switching to text input or English voice input is available.`
+            );
+          } else if (event.error !== 'aborted') {
+            options.onError(`Voice recognition stopped (${event.error}). You can try again or type your command.`);
+          } else {
+            options.onEnd();
+          }
+        };
+
+        recognition.onend = () => {
+          clearSilenceTimer();
+          if (this.recognition !== recognition) return;
+          this.recognition = null;
+          if (!settled && latestTranscript.trim()) {
+            settled = true;
+            options.onFinal(
+              latestTranscript.trim(),
+              latestAlternatives.length > 0 ? latestAlternatives : [latestTranscript.trim()]
+            );
+          }
+          options.onEnd();
+        };
+
+        recognition.start();
+      } catch {
+        this.recognition = null;
+        options.onError('Could not start microphone listening. Please use the text input below.');
+      }
+    };
+
+    if (hadActive) {
+      this.listenStartTimer = setTimeout(() => {
+        this.listenStartTimer = null;
+        launchRecognition();
+      }, 130);
+    } else {
+      launchRecognition();
     }
+    return true;
   }
 
   public stopListening(): void {
+    if (this.listenStartTimer) {
+      clearTimeout(this.listenStartTimer);
+      this.listenStartTimer = null;
+    }
     if (this.recognition) {
+      const rec = this.recognition;
+      this.recognition = null;
       try {
-        this.recognition.abort();
+        rec.abort();
       } catch {
         // Ignore abort errors
       }
-      this.recognition = null;
     }
   }
 
@@ -546,9 +629,22 @@ export class VoiceSpeechService {
       return;
     }
 
-    window.speechSynthesis.cancel();
+    if (this.speakStartTimer) {
+      clearTimeout(this.speakStartTimer);
+      this.speakStartTimer = null;
+    }
+
+    const wasSpeaking = window.speechSynthesis.speaking || window.speechSynthesis.pending;
+    if (wasSpeaking) {
+      window.speechSynthesis.cancel();
+    }
+    if (window.speechSynthesis.paused) {
+      window.speechSynthesis.resume();
+    }
 
     const utterance = new SpeechSynthesisUtterance(cleanText);
+    this.activeUtterance = utterance;
+
     const hasTeluguChars = /[\u0C00-\u0C7F]/.test(cleanText);
     const targetLang = hasTeluguChars || language === 'te-IN' ? 'te-IN' : 'en-IN';
     utterance.lang = targetLang;
@@ -573,17 +669,38 @@ export class VoiceSpeechService {
         clearTimeout(watchdog);
         watchdog = null;
       }
+      if (this.activeUtterance === utterance) {
+        this.activeUtterance = null;
+      }
       callbacks?.onEnd?.();
     };
 
-    const maxMs = Math.min(25000, Math.max(4000, Math.round((cleanText.length * 95) / utterance.rate)));
+    const maxMs = Math.min(25000, Math.max(3500, Math.round((cleanText.length * 90) / utterance.rate)));
     watchdog = setTimeout(finishOnce, maxMs);
 
     utterance.onstart = () => callbacks?.onStart?.();
     utterance.onend = finishOnce;
     utterance.onerror = finishOnce;
 
-    window.speechSynthesis.speak(utterance);
+    // Notify caller immediately so phase enters 'speaking' even if browser delays onstart slightly
+    callbacks?.onStart?.();
+
+    const dispatchSpeak = () => {
+      try {
+        window.speechSynthesis.speak(utterance);
+      } catch {
+        finishOnce();
+      }
+    };
+
+    if (wasSpeaking) {
+      this.speakStartTimer = setTimeout(() => {
+        this.speakStartTimer = null;
+        dispatchSpeak();
+      }, 45);
+    } else {
+      dispatchSpeak();
+    }
   }
 
   public repeatLast(rate = 1.0, callbacks?: { onStart?: () => void; onEnd?: () => void }): boolean {
@@ -593,6 +710,11 @@ export class VoiceSpeechService {
   }
 
   public stopSpeaking(): void {
+    if (this.speakStartTimer) {
+      clearTimeout(this.speakStartTimer);
+      this.speakStartTimer = null;
+    }
+    this.activeUtterance = null;
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }

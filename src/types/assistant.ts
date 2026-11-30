@@ -48,6 +48,7 @@ export interface ExtractedEntities {
 
 export interface NluRequest {
   utterance: string;
+  alternatives?: string[];
   language: LanguageCode;
   locationGranted: boolean;
   hasActiveCabBooking: boolean;
